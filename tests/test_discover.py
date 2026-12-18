@@ -50,3 +50,31 @@ def test_the_body_gives_nothing_away():
     a, b = SimBody(ARM, seed=1, cameras=2, pixels=8), SimBody(ARM, seed=2, cameras=2, pixels=8)
     assert a.truth()["name"] != b.truth()["name"]
     assert not np.allclose(a.read(), b.read())
+
+
+class Catching:
+    """A body where one motor stops short on its way home, the first few times it comes back."""
+
+    def __init__(self, body, motor, times):
+        self.body, self.motor, self.times, self.home = body, motor, times, body.read()
+        self.motors, self.read, self.see = body.motors, body.read, body.see
+
+    def command(self, ticks):
+        ticks, was = np.asarray(ticks, float).copy(), self.body.read()
+        out = was[self.motor] - self.home[self.motor]
+        if self.times and np.array_equal(ticks, self.home) and abs(out) > 2:
+            self.times -= 1
+            ticks[self.motor] += np.round(0.3 * out)
+        self.body.command(ticks)
+
+
+@pytest.mark.parametrize("times, astray", [(1, 0), (2, 0), (99, 1)])
+def test_it_notices_when_it_is_not_back_at_the_start(times, astray):
+    from lamportos.discover import _Eyes
+
+    body = Catching(SimBody(ARM, seed=3, cameras=6, pixels=64), 2, times)
+    eyes = _Eyes(body)
+    eyes.go({2: 200})
+    off = eyes.go({})
+    assert eyes.caught == 1 and eyes.astray == astray
+    assert (np.abs(off).max() < 2) == (not astray)
