@@ -141,7 +141,7 @@ Looking first:
 | body | reaches | got there, touched nothing | got there, touched something | did not get there | times an object was hit |
 |---|---|---|---|---|---|
 | Franka Panda | 40 | 39 | 1 | 0 | 1 |
-| Unitree G1 | 32 | 30 | 0 | 2 | 0 |
+| Unitree G1 | 32 | 31 | 0 | 1 | 0 |
 | Shadow Hand | 20 | 20 | 0 | 0 | 0 |
 
 The same reaches without the look, going straight and trying another way when stopped:
@@ -153,8 +153,9 @@ The same reaches without the look, going straight and trying another way when st
 | Shadow Hand | 20 | 7 | 10 | 3 | 27528 |
 
 "Got there" is under 2 mm after the looks. Where it found no way it stayed where it was instead of
-pushing: that happened twice, both on the G1, and neither touched anything. Where it got there the
-miss is the same as with nothing around.
+pushing. That happened once, on the G1: every way of holding that point puts the limb within a
+grain of an object, which it takes for touching. Where it got there the miss is the same as with
+nothing around.
 
 With things about, which way the limb ends up matters more than which is shortest. It works out up
 to 64 ways of holding its end on the point, keeps the ones that leave it the most room, and looks
@@ -306,8 +307,9 @@ trees grown towards each other in the limb's joint space, where a pose is free i
 surface there stays a margin away from every point seen. Of all the ways to hold the point it keeps
 the ones with the most room around the limb, and the second tree grows from all of them, so the way
 ends at whichever can be got to. It is shortened, followed in small steps, and the limb halts at
-the first stop. Where it was stopped is remembered and planned around. If no way
-is found it does not move.
+the first stop. Where it was stopped is remembered and planned around. A search that
+gets nowhere is begun again from nothing and given longer. If there is still no way it does not
+move.
 
 Then it looks. The cameras move in on the end of the limb, the model's idea of that part is fitted
 onto what they see, and that says where the end really is and how it is turned. A few ticks further
