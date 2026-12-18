@@ -7,11 +7,16 @@ really there, and the gap that shows up is taken out with a second, small move.
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .body import Body
 from .geometry import align, apply
-from .model import Model
+from .geometry import turn as spin
+from .model import Model, _rotvec
+from .plan import Room
+
+TRIES = 6  # ways to try around what stops the limb before giving up
 
 
 @dataclass
@@ -19,22 +24,32 @@ class Reach:
     ticks: np.ndarray  # where the motors ended up
     expected: float  # the miss the model expected from its first move, metres
     seen: list = field(default_factory=list)  # the miss it measured itself at each look, metres
+    turned: list = field(default_factory=list)  # with a turn asked for: how far off that was at each look, radians
     blocked: int = 0  # ways it tried that ran into something
+    arrived: bool = True  # the first move got where it was meant to go. If not, there was no way round what is in the way
     looks: int = 0
+    undone: bool = False  # the last correction made things worse by its own account, and was taken back
+    things: int = 0  # points the cameras saw around the way that were not the robot
 
 
-def reach(body: Body, model: Model, link: int, point, target, looks=2, each=None) -> Reach:
+def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2, each=None) -> Reach:
     """Bring a point that rides on a link to a target.
 
     point is given as it lay in the start pose, target in the frame the
-    cameras report in. each, if given, hears "step" at every stop along a
-    move, "blind" once the first move is over and "look" after a correction.
+    cameras report in. turn, if given, is how the part should end up turned
+    compared with the start pose, as a rotation matrix in that same frame.
+    each, if given, hears "step" at every stop along a move, "blind" once
+    the first move is over and "look" after a correction.
     """
     each = each or (lambda *_: None)
     target = np.asarray(target, float)
-    way, blocked = _get_there(body, model, link, point, target, each)
+    way, blocked, arrived, things = _get_there(body, model, link, point, target, turn, each)
     each("blind")
-    out = Reach(body.read(), way[1], blocked=blocked)
+    out = Reach(body.read(), way[1], blocked=blocked, arrived=arrived, things=things)
+    if not arrived:
+        return out  # a correction is a straight move, and from here that would be into whatever stopped it
+    lever = model.arm(link, point) if turn is not None else 0.0
+    off, lean, last = [], [], None  # what each look said the model is off by, and where things stood before the last correction
     for _ in range(looks):
         got = body.read()
         fix = find(body, model, link, got)
@@ -44,18 +59,81 @@ def reach(body: Body, model: Model, link: int, point, target, looks=2, each=None
         thought = model.where(link, point, got)
         real = apply(fix, thought)
         out.seen.append(float(np.linalg.norm(real - target)))
+        felt = out.seen[-1]
+        if turn is not None:
+            now = fix[:3, :3] @ model.frames(got)[link][:3, :3]  # how the part is really turned
+            out.turned.append(float(np.arccos(np.clip((np.trace(turn @ now.T) - 1) / 2, -1, 1))))
+            felt += lever * out.turned[-1]
+        if last is not None and felt > last[1]:
+            go(body, model, last[0], each)  # by its own account the correction made things worse: take it back
+            out.undone = True
+            each("look")
+            break
+        # every look has its own error, so no single one is believed: the model is taken to be off by what they say together
+        off.append(real - thought)
+        lean.append(_rotvec(fix[:3, :3]))
+        aim = None
+        if turn is not None:
+            tilt = np.mean(lean, 0)
+            size = np.linalg.norm(tilt)
+            aim = (spin(tilt / size, np.zeros(3), size)[:3, :3] if size > 1e-12 else np.eye(3)).T @ turn
         # the model is off by the same amount a few ticks away, so aim it that much the other way
-        ticks, _ = model.ways(link, point, target - (real - thought), got, tries=1)[0]
+        ticks, _ = model.ways(link, point, target - np.mean(off, 0), got, tries=1, turn=aim)[0]
         if np.array_equal(ticks, got):
             break
+        last = got, felt
         go(body, model, ticks, each)
         each("look")
     out.ticks = body.read()
     return out
 
 
-def _get_there(body: Body, model: Model, link: int, point, target, each):
-    """The first move: a way that puts the point on the target and that the limb can actually take."""
+def _get_there(body: Body, model: Model, link: int, point, target, turn, each):
+    """The first move: a way that puts the point on the target and that the limb can actually take.
+
+    Returns the way, how often the limb was stopped, whether it arrived, and how much was seen in the way.
+    """
+    start = body.read()
+    ways = _ways(model, link, point, target, start, turn)
+    # look at where the limb is about to move: whatever is there and is not the robot has to be gone around
+    things = look_out(body, model, link, start, [w[0] for w in ways])
+    if not len(things):
+        return (*_push(body, model, link, point, target, turn, each), True, 0)
+    room = Room(model, link, start, things)
+    ways.sort(key=lambda w: not room.clear(w[0]))  # first the ones that do not end up inside something
+    blocked = 0
+    for again in range(TRIES):
+        path = None
+        for k, way in enumerate(ways[:4]):
+            # straight there if that is free. If not, around the things, and around every place it was stopped before
+            path = room.path(start, way[0], seed=again, most=3000 if k < 2 else 0)
+            if path is not None:
+                break
+        if path is None:
+            break
+        done = _follow(body, model, path, each)
+        if done == len(path):
+            return way, blocked, True, len(things)
+        blocked += 1
+        room.stopped(body.read(), path[done])  # something is there that nobody knew of. Remember it,
+        _follow(body, model, path[:done][::-1] + [start], each)  # go back the way it came, and find a way around
+        start = body.read()
+    return ways[0], blocked, False, len(things)  # pushing on would be pushing into things: stay here
+
+
+def _ways(model: Model, link: int, point, target, here, turn) -> list:
+    """Motor positions that get the point there, the closest first, and only those about as close as the best."""
+    ways = model.ways(link, point, target, here, turn=turn)
+    close = 1.5 * min(miss for _, miss in ways) + 1e-5
+    return [w for w in ways if w[1] <= close][:8]
+
+
+def _push(body: Body, model: Model, link: int, point, target, turn, each):
+    """With nothing around but the robot itself: try every way, all joints together and one at a time.
+
+    What stops the limb here is the robot, and the model knows that surface
+    too roughly to plan a way around it. It can only try.
+    """
     blocked, way, chain = 0, None, model.chain(link)
     # all joints together first, then one at a time: far end first, base first, and a few other orders
     orders, mix = [None], np.random.default_rng(0)
@@ -64,9 +142,7 @@ def _get_there(body: Body, model: Model, link: int, point, target, each):
             orders.append(order)
     for _ in range(2):
         here = body.read()
-        ways = model.ways(link, point, target, here)
-        close = 1.5 * min(miss for _, miss in ways) + 1e-5
-        ways = [w for w in ways if w[1] <= close][:8]  # the ones that get there
+        ways = _ways(model, link, point, target, here, turn)
         # try first the ways the model expects to pass clear of the robot itself
         gap = model.gaps(link, here)
         ways.sort(key=lambda w: min(gap(here + (w[0] - here) * f) for f in (1 / 3, 2 / 3, 1)) < 2 * model.grain)
@@ -85,12 +161,53 @@ def _get_there(body: Body, model: Model, link: int, point, target, each):
     return way, blocked
 
 
-def go(body: Body, model: Model, ticks, each=None, order=None) -> bool:
+def _follow(body: Body, model: Model, path: list, each) -> int:
+    """Go through a string of poses, and stop dead the moment a motor is held up. Returns how many were reached."""
+    for k, ticks in enumerate(path):
+        if not go(body, model, ticks, each, fine=0.01, halt=True):  # small steps: between them the motors do not keep to the line
+            return k
+    return len(path)
+
+
+def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarray:
+    """Points the cameras see around a limb's way that are not the robot itself.
+
+    A look from a new side also shows bits of the robot the first look did
+    not: the inside of a gap, the back of a part. Those hug the surface the
+    model has. Something that is not the robot stands out from it, and only
+    that is kept.
+    """
+    moving = np.flatnonzero(np.isin(model.link, model.rides(model.chain(link)[0])))
+    moving = moving[:: max(1, len(moving) // 400)]
+    spots = np.vstack([model.shape(pose, moving) for pose in [here] + list(goals[:4])])
+    centre = (spots.min(0) + spots.max(0)) / 2
+    radius = 1.2 * np.linalg.norm(spots - centre, axis=1).max()
+    cloud = body.see(centre, radius)
+    if len(cloud) < 20:
+        return np.zeros((0, 3))
+    away = cKDTree(model.shape(here)).query(cloud)[0]
+    other, away = cloud[away > 4 * model.grain], away[away > 4 * model.grain]
+    if len(other) < 6:
+        return np.zeros((0, 3))
+    tree = cKDTree(other)
+    crowd = tree.query_ball_point(other, 2 * model.grain, return_length=True) >= 6  # a stray point is noise, not a thing
+    other, away = other[crowd], away[crowd]
+    if not len(other):
+        return other
+    tree = cKDTree(other)
+    count, blob = connected_components(tree.sparse_distance_matrix(tree, 3 * model.grain), directed=False)
+    out = np.maximum.reduceat(away[np.argsort(blob)], np.searchsorted(np.sort(blob), np.arange(count)))  # how far each blob sticks out
+    other = other[out[blob] > 8 * model.grain]
+    return other[:: max(1, len(other) // 4000)]
+
+
+def go(body: Body, model: Model, ticks, each=None, order=None, fine=0.1, halt=False) -> bool:
     """Move the motors to their targets in a straight line, a little at a time.
 
     All together, or with order one motor after the other. Says whether every
     one of them arrived. A motor that was held up on the way gets a second
-    push at the end, when the rest are out of its way.
+    push at the end, when the rest are out of its way. With halt nothing is
+    pushed: the move ends where the first motor is held up.
     """
     ticks = np.asarray(ticks, float)
     for motors in [[m] for m in order] if order else [slice(None)]:
@@ -100,11 +217,14 @@ def go(body: Body, model: Model, ticks, each=None, order=None) -> bool:
         far = np.abs((goal - start) * model.per_tick).max()  # radians or metres
         if far == 0:
             continue
-        steps = int(np.clip(np.ceil(far / 0.1), 1, 30))
+        steps = int(np.clip(np.ceil(far / fine), 1, 200))
         for s in range(1, steps + 1):
-            body.command(np.round(start + (goal - start) * s / steps))
+            want = np.round(start + (goal - start) * s / steps)
+            body.command(want)
             if each:
                 each("step")
+            if halt and np.abs(body.read() - want).max() > 1:
+                return False
     if np.abs(body.read() - ticks).max() > 1:
         body.command(ticks)
     return bool(np.abs(body.read() - ticks).max() <= 1)

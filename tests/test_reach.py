@@ -39,3 +39,25 @@ def test_it_can_tell_how_far_off_it_was(misses):
     """What it measures with its own cameras agrees with the simulator."""
     for miss, got in misses:
         assert abs(got.seen[0] - miss[0]) < 0.0008
+
+
+def test_it_arrives_turned_the_way_it_was_asked(learned):
+    """Asked for a point and a turn, it gets both: a hair off without looking, less after a look."""
+    body, skeleton = learned
+    model, rng = Model(skeleton), np.random.default_rng(5)
+    angle = lambda a, b: np.degrees(np.arccos(np.clip((np.trace(a @ b.T) - 1) / 2, -1, 1)))
+    for link, point in model.tips():
+        chain, now = model.chain(link), body.follow(point, turns=True)
+        for _ in range(3):
+            pose = model.home.copy()
+            pose[chain] += rng.uniform(model.lo[chain], model.hi[chain])  # between ticks: not a pose the motors can hit exactly
+            body.put(pose)
+            at, turned = now()
+            target, turn = at[0].copy(), turned[0].copy()
+            body.reset()
+            off = []
+            note = lambda what: what != "step" and off.append((np.linalg.norm(now()[0][0] - target), angle(turn, now()[1][0])))  # noqa: B023
+            reach(body, model, link, point, target, turn=turn, each=note)
+            body.reset()
+            assert off[0][0] < 0.008 and off[0][1] < 2.5
+            assert off[-1][0] < 0.001 and off[-1][1] < 0.5
