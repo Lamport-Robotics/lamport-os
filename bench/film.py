@@ -1,11 +1,14 @@
 """Film a learned model sending its limbs to points in space.
 
-    python bench/film.py path/to/robot.xml model.npz out.gif [azimuth] [elevation] [reaches per limb] [seed]
+    python bench/film.py path/to/robot.xml model.npz out.gif [azimuth] [elevation] [reaches per limb] [seed] [things]
 
 Every frame is what the cameras see at that moment. The colours are the
 model's: each point takes the colour of the joint the model says carries the
 surface there, so a model that had the body wrong would smear. The number is
 the simulator's: how far the end of the limb really is from the target.
+With things, that many loose objects are put down around each reach, one of
+them on the straight way to the target. What the model cannot place on the
+robot is drawn pale.
 Needs ffmpeg for a small file; falls back to Pillow.
 """
 import shutil
@@ -22,6 +25,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, ".")
+from bench.clutter import strew
 from bench.reach import shown
 from lamportos.model import Model
 from lamportos.reach import go, reach
@@ -53,11 +57,13 @@ class Film:
         if len(cloud) > MOST:
             cloud = cloud[self.rng.choice(len(cloud), MOST, replace=False)]
         guess = model.shape(body.read(), self.pick)  # where the model puts its surface: only used to pick colours
-        link = model.link[self.pick][cKDTree(guess).query(cloud)[1]]
+        far, near = cKDTree(guess).query(cloud)
+        tone = self.tone[model.link[self.pick][near]]
+        tone[far > 4 * model.grain] = matplotlib.colors.to_rgba(INK, 0.55)  # not the robot, as far as the model can tell
         fig = self.fig
         fig.clf()
         ax = fig.add_subplot(projection="3d", facecolor=PAPER)
-        ax.scatter(*cloud.T, s=0.9, c=self.tone[link], linewidths=0)
+        ax.scatter(*cloud.T, s=0.9, c=tone, linewidths=0)
         if target is not None:
             ax.scatter(*target, s=520, color=INK, alpha=0.08, linewidths=0, depthshade=False)
             ax.scatter(*target, s=150, color=INK, alpha=0.20, linewidths=0, depthshade=False)
@@ -90,24 +96,37 @@ class Film:
         shutil.rmtree(self.dir)
 
 
-def main(path, keep, out, azim=-60, elev=15, per_limb=1, seed=0):
-    body, model = SimBody(path), Model.load(keep)
+def main(path, keep, out, azim=-60, elev=15, per_limb=1, seed=0, things=0):
+    body, model = SimBody(path, things=things), Model.load(keep)
     film, rng, home = Film(body, model, azim, elev), np.random.default_rng(seed), model.home
     moves = model.link[film.pick] >= 0  # keep the picture on what moves, not on a pedestal or a forearm
+    size = float(np.linalg.norm(model.cloud.max(0) - model.cloud.min(0)))
     plans, poses = [], [model.cloud[model.link >= 0]]
     for link, point in model.tips():
-        chain, now = model.chain(link), body.follow(point)
+        chain, now = model.chain(link), body.follow(point, turns=True)
         for _ in range(per_limb):
-            target = shown(body, model, chain, now, rng)
-            plans.append((link, point, now, target))
+            target, _, pose = shown(body, model, chain, now, rng, whole=True)
+            places = strew(body, model, chain, now, pose, rng, size) if things else []
+            body.scatter([])
+            plans.append((link, point, now, target, places))
             poses.append(model.shape(model.ways(link, point, target)[0][0], film.pick)[moves])
+            poses += [np.array([p[:3]]) for p in places if p is not None]
     film.room(np.concatenate(poses))
     film.shoot(repeat=6)
-    for link, point, now, target in plans:
-        film.shoot(target, now()[0], repeat=5)
-        got = reach(body, model, link, point, target, each=lambda what: film.shoot(target, now()[0], repeat=1 if what == "step" else 7))  # noqa: B023
-        film.shoot(target, now()[0], repeat=10)
-        print(f"limb {link}: {np.linalg.norm(now()[0] - target) * 1e3:.2f} mm, {got.blocked} ways blocked, {film.count} frames")
+    for link, point, now, target, places in plans:
+        body.scatter(places)
+        film.shoot(target, now()[0][0], repeat=8 if things else 5)
+        steps = [0]
+
+        def frame(what, target=target, now=now, steps=steps):
+            steps[0] += what == "step"
+            if what != "step" or not things or steps[0] % 6 == 0:  # a way round things is made of many small steps
+                film.shoot(target, now()[0][0], repeat=1 if what == "step" else 7)
+
+        got = reach(body, model, link, point, target, each=frame)
+        film.shoot(target, now()[0][0], repeat=10)
+        print(f"limb {link}: {np.linalg.norm(now()[0][0] - target) * 1e3:.2f} mm, {got.blocked} ways blocked, ran into things {body.knocks['things']} times so far, {film.count} frames")
+        body.scatter([])
         back = [0]
 
         def home_run(_what, back=back):
@@ -123,5 +142,5 @@ def main(path, keep, out, azim=-60, elev=15, per_limb=1, seed=0):
 
 if __name__ == "__main__":
     nums = [float(v) for v in sys.argv[4:6]]
-    more = [int(v) for v in sys.argv[6:8]]
+    more = [int(v) for v in sys.argv[6:9]]
     main(sys.argv[1], sys.argv[2], sys.argv[3], *nums, *more)
