@@ -10,8 +10,9 @@ fills its picture with what it is asked to look at, and is off by a thousandth
 of the distance. STEREO is what a depth camera you can buy does, see below,
 and HANDHELD is that camera used the hard way.
 
-Servos are ideal: they go where they are told unless a joint limit or another
-part of the robot is in the way, and then they stop there. No sag, no backlash.
+Servos are ideal: they go where they are told, all together, unless a joint
+limit or another part of the robot is in the way, and then the one that is
+held up stops there. No sag, no backlash.
 """
 import zlib
 
@@ -74,6 +75,11 @@ class SimBody:
         self._groups = np.array([g in groups for g in range(6)], np.uint8)
         self._whole = _ball(m, d)
         self.things = int(m.nmocap)  # loose things parked out of sight until a bench puts them somewhere
+        loose = [b for b in range(m.nbody) if m.body_mocapid[b] >= 0]
+        self._thing = sorted(loose, key=lambda b: m.body_mocapid[b])  # the body of each thing
+        self._solid = [g for g in range(m.ngeom) if m.body_mocapid[m.geom_bodyid[g]] < 0 and (m.geom_contype[g] or m.geom_conaffinity[g])]
+        self._held = {}  # thing -> (the part that carries it, where it sits on that part)
+        self.floor = None  # with a height here, a thing that is let go comes down to it if nothing else is under it
         self._cameras, self._pixels, self._noise = cameras, pixels, noise
         self._camera = camera  # None for the plain one, or a dict like STEREO
 
@@ -89,23 +95,49 @@ class SimBody:
         m, d = self._m, self._d
         goal = self._home + (np.round(np.asarray(ticks, float)) - self._zero) / self._per  # a servo takes whole ticks
         goal = np.clip(goal, self._lo, self._hi)
-        for i in np.flatnonzero(np.abs(goal - d.qpos[self._adr]) > 1e-9):
-            # each servo runs to its target on its own and stops if something is in the way
-            adr, start = self._adr[i], d.qpos[self._adr[i]]
-            fine = FINE if self._hinge[i] else FINE / 10  # radians or metres between contact checks
-            steps = max(1, int(np.ceil(abs(goal[i] - start) / fine)))
+        start = d.qpos[self._adr].copy()
+        move = np.flatnonzero(np.abs(goal - start) > 1e-9)
+        if len(move):
+            # The servos run together and get there together. One that is held up stops where it
+            # is; the rest go on. Contact is looked for every FINE of the one with furthest to go.
+            adr, fine = self._adr[move], np.where(self._hinge[move], FINE, FINE / 10)
+            steps = int(np.ceil(np.abs(goal[move] - start[move]) / fine).max())
+            live = np.ones(len(move), bool)
             for s in range(1, steps + 1):
-                before = d.qpos[adr]
-                d.qpos[adr] = start + (goal[i] - start) * s / steps
-                mujoco.mj_kinematics(m, d)
-                mujoco.mj_collision(m, d)
-                new = self._contacts() - self._touching
-                if new:
-                    loose = any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair)
-                    self.knocks["things" if loose else "own"] += 1
-                    d.qpos[adr] = before
+                before = d.qpos[adr].copy()
+                want = np.where(live, start[move] + (goal[move] - start[move]) * s / steps, before)
+                hit = self._put(adr, want)
+                if hit is None:
+                    continue
+                # something is in the way. Whichever servo it lets through when that one alone
+                # holds still is the one being held up. If no single one is, they all are.
+                for k in np.flatnonzero(live):
+                    without = want.copy()
+                    without[k] = before[k]
+                    if self._put(adr, without) is None:
+                        live[k] = False
+                        break
+                else:
+                    live[:] = False
+                    self._put(adr, before)
+                self.knocks["things" if hit else "own"] += 1
+                if not live.any():
                     break
         mujoco.mj_forward(m, d)
+        if self.things:
+            self._grasp()
+
+    def _put(self, adr, q):
+        """Set some joints. None if nothing new is touching; otherwise whether what is touching is a loose thing."""
+        m, d = self._m, self._d
+        d.qpos[adr] = q
+        mujoco.mj_kinematics(m, d)
+        bumped = self._carry()
+        mujoco.mj_collision(m, d)
+        new = self._contacts() - self._touching
+        if not new and not bumped:
+            return None
+        return bool(bumped or any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair))
 
     def see(self, centre=None, radius=None) -> np.ndarray:
         m, d, out, cam = self._m, self._d, [], self._camera or {}
@@ -137,6 +169,90 @@ class SimBody:
             out = out[np.linalg.norm(out - centre, axis=1) <= radius]
         return out
 
+    # Holding things. There is no weight and no friction here, only this: a thing touched from two
+    # opposite sides by two parts of the robot goes where they go, and when they let go it comes
+    # straight down onto whatever is under it. It is never pushed, tipped or slid.
+
+    def _pose(self, body):
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = self._d.xmat[body].reshape(3, 3), self._d.xpos[body]
+        return T
+
+    def _set(self, i, T) -> None:
+        self._d.mocap_pos[i] = T[:3, 3]
+        mujoco.mju_mat2Quat(self._d.mocap_quat[i], T[:3, :3].ravel())
+
+    def _apart(self, a, b, most=0.02) -> float:
+        """The least distance between the geoms of two bodies, below zero if one is in the other."""
+        m, pair = self._m, np.zeros(6)
+        ga = range(m.body_geomadr[a], m.body_geomadr[a] + m.body_geomnum[a])
+        gb = range(m.body_geomadr[b], m.body_geomadr[b] + m.body_geomnum[b])
+        return min((mujoco.mj_geomDistance(m, self._d, x, y, most, pair) for x in ga for y in gb), default=most)
+
+    def _carry(self) -> bool:
+        """Take the held things along. Says whether one of them ran into another thing on the way."""
+        if not self._held:
+            return False
+        for i, (part, seat) in self._held.items():
+            self._set(i, self._pose(part) @ seat)
+        mujoco.mj_kinematics(self._m, self._d)
+        return any(self._apart(self._thing[i], self._thing[k]) < -1e-3 for i in self._held for k in range(self.things) if k != i)
+
+    def _pinched(self, i):
+        """The part that would carry a thing, if two parts hold it between them."""
+        m, d, pair, sides = self._m, self._d, np.zeros(6), []
+        centre = d.xpos[self._thing[i]]
+        for mine in range(m.body_geomadr[self._thing[i]], m.body_geomadr[self._thing[i]] + m.body_geomnum[self._thing[i]]):
+            for g in self._solid:
+                dist = mujoco.mj_geomDistance(m, d, g, mine, 0.01, pair)
+                if dist < 1.5e-3:
+                    # which way the part presses: out of its own surface, towards the thing
+                    way = (pair[3:] - pair[:3]) / dist if abs(dist) > 1e-6 else centre - pair[:3]
+                    sides.append((int(m.geom_bodyid[g]), way / max(np.linalg.norm(way), 1e-9)))
+        for k, (a, u) in enumerate(sides):
+            for b, v in sides[k + 1 :]:
+                if a != b and u @ v < -0.5:
+                    return a
+        return None
+
+    def _grasp(self) -> None:
+        """After a move: what is pinched now is held, what no longer is comes down."""
+        d = self._d
+        for i in range(self.things):
+            if d.mocap_pos[i][0] > 500:  # parked
+                continue
+            part = self._pinched(i)
+            if part is not None and i not in self._held:
+                self._held[i] = (part, np.linalg.inv(self._pose(part)) @ self._pose(self._thing[i]))
+            elif part is None and i in self._held:
+                del self._held[i]
+                self._drop(i)
+
+    def _drop(self, i) -> None:
+        m, d, body = self._m, self._d, self._thing[i]
+        others = [self._thing[k] for k in range(self.things) if k != i]
+
+        def rests() -> bool:
+            low = min(d.geom_xpos[g][2] - m.geom_rbound[g] for g in range(m.body_geomadr[body], m.body_geomadr[body] + m.body_geomnum[body]))
+            return (self.floor is not None and low <= self.floor) or any(self._apart(body, o) < 5e-4 for o in others)
+
+        for step in (5e-3, 5e-4):
+            while not rests() and d.mocap_pos[i][2] > -10:
+                d.mocap_pos[i][2] -= step
+                mujoco.mj_kinematics(m, d)
+            if step > 1e-3:  # back up once, and come down again slowly
+                d.mocap_pos[i][2] += step
+                mujoco.mj_kinematics(m, d)
+        mujoco.mj_forward(m, d)
+
+    def held(self) -> list:
+        """Bench only. Which things the robot has hold of."""
+        return sorted(self._held)
+
+    def thing(self, i) -> np.ndarray:
+        """Bench only. Where a thing is."""
+        return self._d.mocap_pos[i].copy()
+
     def _contacts(self) -> set:
         d = self._d
         return {(c.geom1, c.geom2) for c in d.contact[: d.ncon] if c.dist < -1e-3}
@@ -144,6 +260,7 @@ class SimBody:
     def reset(self) -> None:
         """Scoring only. Put every joint back where it started, the way a person would by hand."""
         self._d.qpos[self._adr] = self._home
+        self._held = {}
         mujoco.mj_forward(self._m, self._d)
 
     def scatter(self, places) -> None:
@@ -266,6 +383,17 @@ def _load(model, things, key):
     spec = mujoco.MjSpec.from_string(model) if text else mujoco.MjSpec.from_file(str(model))
     for key_ in list(spec.keys):
         spec.delete(key_)  # a keyframe would have to place the things too; the start pose is set from the plain model instead
+    if not isinstance(things, int):  # a bench that wants particular things says what they are
+        for i, t in enumerate(things):
+            body = spec.worldbody.add_body(name=f"thing{i}", mocap=True, pos=[1e3 * (i + 1), 0, 0])
+            if "box" in t:
+                shape = dict(type=mujoco.mjtGeom.mjGEOM_BOX, size=list(t["box"]))
+            elif "can" in t:
+                shape = dict(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[t["can"][0], t["can"][1], 0])
+            else:
+                shape = dict(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[t["ball"], 0, 0])
+            body.add_geom(group=group, contype=bits, conaffinity=bits, **shape)
+        return spec.compile()
     rng = np.random.default_rng(things)
     for i in range(things):
         body = spec.worldbody.add_body(name=f"thing{i}", mocap=True, pos=[1e3 * (i + 1), 0, 0])
