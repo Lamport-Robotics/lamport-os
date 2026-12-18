@@ -58,21 +58,26 @@ class Skeleton:
     cloud: np.ndarray  # what the robot looked like in its start pose
     grain: float  # typical gap between neighbouring points, metres
     looks: int = 0  # how many times the cameras were used
+    home: np.ndarray = None  # raw motor ticks in the start pose
 
     def to_dict(self) -> dict:
         return {"joints": [j.to_dict() for j in self.joints], "grain": self.grain, "looks": self.looks}
 
-    def links(self) -> np.ndarray:
-        """For each point of the cloud, the motor of the last joint that carries it, or -1 for the base."""
+    def links(self, points=None) -> np.ndarray:
+        """For each point, the motor of the last joint that carries it, or -1 for the base.
+
+        Without points it answers for the start pose cloud.
+        """
+        points = self.cloud if points is None else points
         by_motor = {j.motor: j for j in self.joints}
 
         def depth(j):
             return 0 if j.parent is None else 1 + depth(by_motor[j.parent])
 
-        label, deepest = np.full(len(self.cloud), -1), np.full(len(self.cloud), -1)
+        label, deepest = np.full(len(points), -1), np.full(len(points), -1)
         for j in self.joints:
             if j.seen:
-                mine = _verdict(j, self.cloud)[0] & (depth(j) > deepest)
+                mine = _verdict(j, points)[0] & (depth(j) > deepest)
                 label[mine], deepest[mine] = j.motor, depth(j)
         return label
 
@@ -144,7 +149,7 @@ def discover(body: Body, say=None) -> Skeleton:
                 say(f"motor {j.motor}: had no room, measured again with {len(freed.pose)} others held aside")
     _order(eyes, joints, say)
     eyes.go({})
-    return Skeleton(joints, eyes.cloud, eyes.grain, eyes.looks)
+    return Skeleton(joints, eyes.cloud, eyes.grain, eyes.looks, eyes.home)
 
 
 def _cramped(j: Joint) -> bool:
