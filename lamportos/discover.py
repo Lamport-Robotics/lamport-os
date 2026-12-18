@@ -32,6 +32,8 @@ class Joint:
     lo: float = 0.0  # how far it goes from the start pose, in ticks
     hi: float = 0.0
     parent: int | None = None  # motor of the joint this one rides on
+    why: str = ""  # if it was measured and then left out, the reason
+    proved: bool = False  # it also did what the skeleton says in poses it was not measured in
     # working data, kept for building the model later
     step: float = field(default=0.0, repr=False)
     T: np.ndarray = field(default=None, repr=False)
@@ -89,6 +91,8 @@ class _Eyes:
         self.body, self.focus, self.top = body, focus, top or self
         if top is None:
             self.home, self.looks, self.pick = body.read(), 0, np.random.default_rng(0)
+            self.caught = self.astray = 0  # times a part came back caught on another, and times it could not be freed
+            self.out = self.home  # the last pose it was sent to that was not the start pose
         self.cloud = self.see()
         again = self.see()
         self.grain = _grain(self.cloud, again)
@@ -109,7 +113,22 @@ class _Eyes:
         want = self.top.home.copy()
         for motor, ticks in offsets.items():
             want[motor] += ticks
+        top, was = self.top, self.body.read()
         self.body.command(want)
+        if offsets:
+            top.out = want
+            return self.body.read() - top.home
+        # Everything seen is compared with the first look, so back has to mean back. A part can
+        # catch on another on its way home: ask once more, then go out again part of the way it
+        # came, a different distance each time, and return from there.
+        back = lambda: (np.abs(self.body.read() - want) <= np.maximum(2, 0.02 * np.abs(was - want))).all()
+        top.caught += not back()
+        for share in (0, 0.5, 0.25, 0.75, 1, 0.4, 0.6, 0.9, 0.3):
+            if back():
+                break
+            self.body.command(np.round(want + share * (top.out - want)))
+            self.body.command(want)
+        top.astray += not back()
         return self.body.read() - self.top.home
 
     def closer(self, centre, radius):
@@ -128,7 +147,8 @@ def _grain(cloud, again) -> float:
     return float(np.percentile(cKDTree(again).query(cloud)[0], 99))
 
 
-def discover(body: Body, say=None) -> Skeleton:
+def discover(body: Body, say=None, prove=True) -> Skeleton:
+    """Work the skeleton out. With prove, every joint is then tried in poses it was not measured in."""
     say = say or (lambda *_: None)
     eyes = _Eyes(body)
     joints = []
@@ -149,6 +169,12 @@ def discover(body: Body, say=None) -> Skeleton:
                 say(f"motor {j.motor}: had no room, measured again with {len(freed.pose)} others held aside")
     _order(eyes, joints, say)
     eyes.go({})
+    if prove:
+        from .prove import prove as try_out  # it builds on this module
+
+        try_out(eyes, joints, say)
+    if eyes.caught:
+        say(f"a part came back caught on another {eyes.caught} times, {eyes.astray} of them it could not be freed")
     return Skeleton(joints, eyes.cloud, eyes.grain, eyes.looks, eyes.home)
 
 
