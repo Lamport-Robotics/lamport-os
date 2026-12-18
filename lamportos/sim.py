@@ -34,7 +34,7 @@ class SimBody:
         self._jnt = rng.permutation(np.array(jnt, int))
         self._adr = m.jnt_qposadr[self._jnt]
         self._home = d.qpos[self._adr].copy()
-        hinge = m.jnt_type[self._jnt] == HINGE
+        hinge = self._hinge = m.jnt_type[self._jnt] == HINGE
         n = len(jnt)
         self._per = np.where(hinge, rng.uniform(200, 1400, n), rng.uniform(4e3, 4e4, n))
         self._per *= rng.choice([-1.0, 1.0], n)
@@ -69,7 +69,8 @@ class SimBody:
         for i in np.flatnonzero(np.abs(goal - d.qpos[self._adr]) > 1e-9):
             # each servo runs to its target on its own and stops if something is in the way
             adr, start = self._adr[i], d.qpos[self._adr[i]]
-            steps = max(1, int(np.ceil(abs(goal[i] - start) / 0.02)))
+            fine = 0.01 if self._hinge[i] else 0.001  # radians or metres between contact checks
+            steps = max(1, int(np.ceil(abs(goal[i] - start) / fine)))
             for s in range(1, steps + 1):
                 before = d.qpos[adr]
                 d.qpos[adr] = start + (goal[i] - start) * s / steps
