@@ -1,0 +1,269 @@
+"""What a brain gets to drive.
+
+Everything here is in metres and radians, in the frame the cameras report in.
+None of it was told to the system. The joints, the limbs and the hands are
+what it worked out by moving and watching, and a brain that has never seen
+this robot can ask what they are and use them.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
+
+from .body import Body
+from .discover import discover
+from .geometry import turn as spin
+from .hands import Hand, hands
+from .model import Model, _rotvec
+from .reach import go, reach
+
+
+@dataclass
+class Limb:
+    name: str
+    link: int  # the part the point rides on
+    point: np.ndarray  # the point a brain moves about, as it lay in the start pose
+    joints: list  # the motors between the base and that part, base first
+    hand: Hand | None = None  # set if this limb ends in something that closes
+
+
+class Robot:
+    def __init__(self, body: Body, model: Model):
+        self.body, self.model = body, model
+        self.hands = hands(model)
+        self.limbs, fingers = [], set()
+        self.holding = set()  # names of the limbs whose hand shut on something
+        for h in self.hands:
+            if h.palm >= 0:  # a hand on the end of something: the spot between its fingers is what gets moved about
+                self.limbs.append(Limb(f"hand{len(self.limbs)}", h.palm, h.centre, model.chain(h.palm), h))
+                fingers |= set(h.fingers)
+        ends = model.tips()
+        for link, point in ends:
+            if link not in fingers:
+                self.limbs.append(Limb(f"limb{len(self.limbs)}", link, point, model.chain(link)))
+        for link, point in ends:  # fingers can be told where to go one by one as well
+            if link in fingers:
+                self.limbs.append(Limb(f"finger{len(self.limbs)}", link, point, model.chain(link)))
+
+    @classmethod
+    def learn(cls, body: Body, say=None) -> "Robot":
+        """Find out what this body is, from nothing."""
+        return cls(body, Model(discover(body, say=say)))
+
+    @classmethod
+    def load(cls, body: Body, path) -> "Robot":
+        return cls(body, Model.load(path))
+
+    def save(self, path) -> None:
+        self.model.save(path)
+
+    def limb(self, which) -> Limb:
+        if isinstance(which, Limb):
+            return which
+        if isinstance(which, str):
+            return next(x for x in self.limbs if x.name == which)
+        return self.limbs[which]
+
+    # what it is
+
+    def describe(self) -> dict:
+        """The body in plain numbers, for a brain that has never seen it."""
+        m, ticks = self.model, self.body.read()
+        unit = np.abs(m.per_tick)
+        joints = [
+            dict(
+                id=int(j), kind="hinge" if m.hinge[j] else "slider", unit="rad" if m.hinge[j] else "m",
+                rides_on=int(m.parent[j]) if m.parent[j] >= 0 else None,
+                **dict(zip(("lowest", "highest"), _round(sorted((m.lo[j] * m.per_tick[j], m.hi[j] * m.per_tick[j]))), strict=True)),
+                finest_step=_round(unit[j]),
+            )
+            for j in m._order
+        ]
+        limbs = []
+        for x in self.limbs:
+            at, R = self.where(x, ticks)
+            low, high = self._span(x)
+            one = dict(name=x.name, joints=[int(j) for j in x.joints], at=_round(at), gets_from=_round(low), gets_to=_round(high))
+            if x.hand:
+                h = x.hand
+                one["hand"] = dict(
+                    opens_to=_round(h.width), fingers=len(h.fingers) + (len(h.fingers) == 1),
+                    closes_along=_round(R @ h.across), points_along=_round(R @ h.along),
+                )
+            limbs.append(one)
+        return dict(
+            frame="metres, in the frame of the camera rig. Angles in radians. Joint values count from the pose it was switched on in.",
+            joints=joints, limbs=limbs, unknown_motors=[int(j) for j in np.flatnonzero(~m.known)],
+            size=_round(float(np.ptp(m.cloud, 0).max())),
+        )
+
+    def _span(self, limb: Limb):
+        """The box a limb's point stays in, give or take: two corners."""
+        if not hasattr(limb, "_box"):
+            m, rng = self.model, np.random.default_rng(0)
+            ticks = np.repeat(m.home[None], 300, 0)
+            ticks[:, limb.joints] += rng.uniform(np.ceil(m.lo[limb.joints]), np.floor(m.hi[limb.joints]), (300, len(limb.joints)))
+            at = np.array([m.where(limb.link, limb.point, t) for t in ticks])
+            limb._box = np.percentile(at, 2, 0), np.percentile(at, 98, 0)
+        return limb._box
+
+    # where it is
+
+    def joints(self, ticks=None) -> np.ndarray:
+        """Every joint, in radians or metres from the pose it was switched on in."""
+        ticks = self.body.read() if ticks is None else np.asarray(ticks, float)
+        return (ticks - self.model.home) * self.model.per_tick
+
+    def where(self, limb, ticks=None):
+        """Where a limb's point is and how its part is turned since the start, going by the motors."""
+        limb, ticks = self.limb(limb), self.body.read() if ticks is None else ticks
+        return self.model.where(limb.link, limb.point, ticks), self.model.frames(ticks)[limb.link][:3, :3]
+
+    def grip(self, limb) -> float:
+        """How far shut a hand is: 0 open, 1 shut."""
+        h = self.limb(limb).hand
+        span = h.shut - h.open
+        return float(np.clip(np.mean((self.body.read()[h.joints] - h.open)[span != 0] / span[span != 0]), 0, 1))
+
+    # moving it
+
+    def reach(self, limb, to, point_along=None, close_along=None, turn=None, looks=1):
+        """Bring a limb's point to a place, around whatever the cameras see in the way, then look and correct.
+
+        point_along, for a hand, is the direction it should point in, and
+        close_along the direction its fingers should close along. With only
+        the first, how the hand is turned about it is left open. turn is for
+        any limb: how its part should be turned compared with the start.
+        """
+        limb = self.limb(limb)
+        turn = self._aim(limb, point_along, close_along, turn)
+        skip = 1.5 * limb.hand.width if limb.name in self.holding else 0.0  # what it carries is not in its way
+        return reach(self.body, self.model, limb.link, limb.point, np.asarray(to, float), turn=turn, looks=looks, skip=skip)
+
+    def _aim(self, limb: Limb, point_along, close_along, turn):
+        if turn is not None or point_along is None:
+            return turn
+        h, z = limb.hand, _unit(point_along)
+        if close_along is None:
+            return (h.along, z)
+        x = np.asarray(close_along, float)
+        x = _unit(x - (x @ z) * z)
+        to, was = np.c_[x, np.cross(z, x), z], np.c_[h.across, np.cross(h.along, h.across), h.along]
+        return to @ was.T
+
+    def nudge(self, limb, by=(0, 0, 0), rot=None, hold=None) -> bool:
+        """A small straight move from here, for a brain that steers step by step.
+
+        by is metres in the camera frame, rot a small turn as a rotation
+        vector in radians. With hold, the part keeps the way it is turned;
+        by default a limb with six joints or more does. Nothing is looked at
+        and nothing is planned: it stops where something stops it, and says
+        whether it got there.
+        """
+        limb, here = self.limb(limb), self.body.read()
+        at, R = self.where(limb, here)
+        hold = len(limb.joints) >= 6 if hold is None else hold
+        turn = None
+        if rot is not None and np.any(rot):
+            angle = np.linalg.norm(rot)
+            turn = spin(np.asarray(rot, float) / angle, np.zeros(3), angle)[:3, :3] @ R
+        elif hold or rot is not None:
+            turn = R
+        ticks, _ = self.model.ways(limb.link, limb.point, at + np.asarray(by, float), here, tries=1, turn=turn)[0]
+        return go(self.body, self.model, ticks, fine=0.02, halt=True)
+
+    def close(self, limb, shut=1.0) -> dict:
+        """Shut a hand, or open it with 0. The fingers stop on whatever is between them."""
+        h, ticks = self.limb(limb).hand, self.body.read()
+        ticks[h.joints] = np.round(h.open + float(np.clip(shut, 0, 1)) * (h.shut - h.open))
+        go(self.body, self.model, ticks, fine=0.02)
+        got = self.grip(limb)
+        (self.holding.add if shut > 0 and got < shut - 0.05 else self.holding.discard)(self.limb(limb).name)
+        return dict(shut=got, stopped_early=bool(got < shut - 0.05))
+
+    def take(self, limb, at, up=(0, 0, 1), clear=0.08, deep=0.015) -> bool:
+        """Close a hand on the thing whose top is at a place: over it, straight down, shut, back up.
+
+        up is which way is up in the camera frame. Says whether the hand
+        stopped on something before it was shut, which is all it can know.
+        """
+        limb, at, up = self.limb(limb), np.asarray(at, float), _unit(up)
+        self.close(limb, 0)
+        if not self.reach(limb, at + clear * up, point_along=-up).arrived:
+            return False
+        self._lower(limb, clear + deep, up)
+        held = self.close(limb, 1)["stopped_early"]
+        self._lower(limb, -clear, up)
+        return held
+
+    def put(self, limb, at, up=(0, 0, 1), clear=0.08) -> bool:
+        """Set down what a hand holds: over the place, down until something stops it, open, back up."""
+        limb, at, up = self.limb(limb), np.asarray(at, float), _unit(up)
+        if not self.reach(limb, at + clear * up, point_along=-up).arrived:
+            return False
+        self._lower(limb, 1.5 * clear, up, step=0.004)
+        self.close(limb, 0)
+        self._lower(limb, -clear, up)
+        return True
+
+    def _lower(self, limb: Limb, by: float, up, step=0.01) -> None:
+        """Straight down by so much, or up with less than nothing, in small moves, until something stops it."""
+        left = abs(by)
+        while left > 1e-6:
+            if not self.nudge(limb, -np.sign(by) * min(step, left) * up, hold=True):
+                break
+            left -= step
+
+    def move(self, joints) -> bool:
+        """Send joints to values in radians or metres: all of them as a list, or some as {id: value}."""
+        ticks = self.body.read()
+        if isinstance(joints, dict):
+            for j, value in joints.items():
+                ticks[int(j)] = self.model.home[int(j)] + value / self.model.per_tick[int(j)]
+        else:
+            known = self.model.known
+            ticks[known] = (self.model.home + np.asarray(joints, float) / np.where(known, self.model.per_tick, 1))[known]
+        return go(self.body, self.model, np.round(ticks))
+
+    def home(self) -> bool:
+        """Back to the pose it was switched on in."""
+        return go(self.body, self.model, self.model.home)
+
+    # what is around it
+
+    def look(self) -> list:
+        """What the cameras see that is not the robot, as separate things, the biggest first."""
+        m, cloud = self.model, self.body.see()
+        if len(cloud) < 20:
+            return []
+        away = cKDTree(m.shape(self.body.read())).query(cloud)[0]
+        other = cloud[away > 4 * m.grain]
+        if len(other) < 6:
+            return []
+        tree = cKDTree(other)
+        other = other[tree.query_ball_point(other, 2 * m.grain, return_length=True) >= 6]  # a stray point is noise, not a thing
+        if not len(other):
+            return []
+        tree = cKDTree(other)
+        count, blob = connected_components(tree.sparse_distance_matrix(tree, 3 * m.grain), directed=False)
+        out = []
+        for k in range(count):
+            pts = other[blob == k]
+            if len(pts) >= 12:
+                high = pts[pts[:, 2] > pts[:, 2].max() - 3 * m.grain]  # with z up, the top of it: where a hand from above would go
+                peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, pts[:, 2].max()]
+                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), points=len(pts)))
+        return sorted(out, key=lambda t: -t["points"])
+
+
+def _unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def _round(x, digits=4):
+    return np.round(np.asarray(x, float), digits).tolist()
+
+
+__all__ = ["Limb", "Robot", "_rotvec"]
