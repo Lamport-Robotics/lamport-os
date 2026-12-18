@@ -1,6 +1,6 @@
 """Run discovery on one MuJoCo model and print how close it got.
 
-    python bench/robot.py path/to/robot.xml [seed] [stereo]
+    python bench/robot.py path/to/robot.xml [seed] [stereo | handheld]
 """
 import sys
 import time
@@ -8,11 +8,11 @@ import time
 sys.path.insert(0, ".")
 from bench.score import score
 from lamportos import discover
-from lamportos.sim import STEREO, SimBody
+from lamportos.sim import CAMERAS, SimBody
 
 
-def main(path, seed=0, loud=True, stereo=False):
-    body = SimBody(path, seed=seed, camera=STEREO if stereo else None)
+def main(path, seed=0, loud=True, camera=None):
+    body = SimBody(path, seed=seed, camera=camera)
     start = time.time()
     skeleton = discover(body, say=print if loud else None)
     truth = body.truth()
@@ -35,5 +35,5 @@ def main(path, seed=0, loud=True, stereo=False):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "stereo"]
-    main(args[0], int(args[1]) if len(args) > 1 else 0, stereo="stereo" in sys.argv)
+    args = [a for a in sys.argv[1:] if a not in CAMERAS]
+    main(args[0], int(args[1]) if len(args) > 1 else 0, camera=next((CAMERAS[a] for a in sys.argv if a in CAMERAS), None))

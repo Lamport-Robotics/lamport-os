@@ -4,6 +4,7 @@
     python bench/many.py 100 reach          # also send every limb to points it is shown
     python bench/many.py 100 reach turn     # and ask it to arrive turned a given way
     python bench/many.py 100 reach stereo   # all of it with the cameras in lamportos.sim.STEREO
+    python bench/many.py 100 reach handheld # or with that camera put down afresh for every look
 """
 import json
 import sys
@@ -15,15 +16,15 @@ import numpy as np
 sys.path.insert(0, ".")
 
 
-def one(seed, reach=False, turn=False, stereo=False):
+def one(seed, reach=False, turn=False, camera=None):
     from bench.bodies import random_body
     from bench.reach import trial
     from bench.score import score
     from lamportos import discover
     from lamportos.model import Model
-    from lamportos.sim import STEREO, SimBody
+    from lamportos.sim import CAMERAS, SimBody
 
-    body = SimBody(random_body(seed), seed=seed, camera=STEREO if stereo else None)
+    body = SimBody(random_body(seed), seed=seed, camera=CAMERAS.get(camera))
     notes = []
     skeleton = discover(body, say=notes.append)
     truth = body.truth()
@@ -49,12 +50,13 @@ def one(seed, reach=False, turn=False, stereo=False):
 
 if __name__ == "__main__":
     count = int(sys.argv[1]) if len(sys.argv) > 1 else 100
-    reach, turn, stereo = ("reach" in sys.argv[2:], "turn" in sys.argv[2:], "stereo" in sys.argv[2:])
+    reach, turn = "reach" in sys.argv[2:], "turn" in sys.argv[2:]
+    camera = next((a for a in sys.argv[2:] if a in ("stereo", "handheld")), None)
     with ProcessPoolExecutor() as pool:
-        runs = list(pool.map(one, range(count), [reach] * count, [turn] * count, [stereo] * count))
+        runs = list(pool.map(one, range(count), [reach] * count, [turn] * count, [camera] * count))
     out = Path("bench/out")
     out.mkdir(exist_ok=True)
-    name = "many" + "".join(f"_{k}" for k, on in (("turn", turn), ("stereo", stereo)) if on)
+    name = "many" + ("_turn" if turn else "") + (f"_{camera}" if camera else "")
     (out / f"{name}.json").write_text(json.dumps(runs, default=lambda x: bool(x) if isinstance(x, np.bool_) else float(x)))
     rows = [r for run in runs for r in run["rows"]]
     seen = [r for r in rows if r["seen"]]

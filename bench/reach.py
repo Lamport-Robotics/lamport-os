@@ -1,10 +1,10 @@
 """Ask a learned model to put the end of every limb on points in space, and measure the miss.
 
-    python bench/reach.py path/to/robot.xml [model.npz] [targets per limb] [turn] [stereo]
+    python bench/reach.py path/to/robot.xml [model.npz] [targets per limb] [turn] [stereo | handheld]
 
 With turn the limb is also asked to arrive turned the way it was in that pose.
-With stereo the cameras are the ones in lamportos.sim.STEREO, and a model
-learned with the plain ones should not be passed in.
+With stereo or handheld the cameras are the ones in lamportos.sim.CAMERAS, and
+a model learned with the plain ones should not be passed in.
 
 Targets come from poses the reach is never told about: the limb is sent
 somewhere at random, the simulator says where its end really is, and the robot
@@ -23,7 +23,7 @@ sys.path.insert(0, ".")
 from lamportos import discover
 from lamportos.model import Model
 from lamportos.reach import reach
-from lamportos.sim import STEREO, SimBody
+from lamportos.sim import CAMERAS, SimBody
 
 
 def trial(body, model, per_limb=10, seed=0, say=None, turn=False) -> list:
@@ -99,12 +99,13 @@ def report(rows, size):
 
 
 if __name__ == "__main__":
-    turn, stereo = "turn" in sys.argv, "stereo" in sys.argv
-    args = [a for a in sys.argv[1:] if a not in ("turn", "stereo")]
+    turn = "turn" in sys.argv
+    camera = next((CAMERAS[a] for a in sys.argv if a in CAMERAS), None)
+    args = [a for a in sys.argv[1:] if a != "turn" and a not in CAMERAS]
     path = args[0]
     keep = Path(args[1]) if len(args) > 1 else None
     per_limb = int(args[2]) if len(args) > 2 else 10
-    body = SimBody(path, camera=STEREO if stereo else None)
+    body = SimBody(path, camera=camera)
     if keep and keep.exists():
         model = Model.load(keep)
     else:
