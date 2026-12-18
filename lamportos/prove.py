@@ -29,13 +29,12 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
     whole = float(np.linalg.norm(eyes.cloud - mid, axis=1).max())
     tests, fresh = {m: [] for m in part}, {m: [] for m in part}
     part["not on"] = _strangers(joints, part)
-    state = _settle(joints, tests, fresh, part)
+    state, views = _settle(joints, tests, fresh, part), []
     for turn in range(ROUNDS):
-        if all(v == "holds" for v in state.values()):
-            break
-        pose = _pose(eyes, joints, rng, turn)
+        pose = _pose(eyes, joints, rng, turn)  # every round, even with nothing left in doubt: each pose is one more look at where the parts are
         hold = dict(enumerate(pose))
         wide = _Eyes(eyes.body, None, eyes.top)
+        views.append((pose, cKDTree(wide.cloud), wide.near))
         there = None
         for j in _down(joints):
             if state[j.motor] == "holds":
@@ -64,6 +63,7 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
                 fresh[j.motor].append((pose, again, True))
             state = _mend(joints, tests, fresh, part, say)
     state = _mend(joints, tests, fresh, part, say, last=True)
+    _seat(joints, part, views, {m for m, v in state.items() if v == "holds"}, say)
     eyes.go({})
     for j in _down(joints):
         j.proved = state[j.motor] == "holds"
@@ -325,6 +325,46 @@ def _mend(joints: list, tests: dict, fresh: dict, part: dict, say, last=False) -
         if not changed:
             break
     return state
+
+
+def _seat(joints: list, part: dict, views: list, sure: set, say) -> None:
+    """Hang a joint elsewhere if that is where its part was seen to be, in two poses or more.
+
+    How a joint moves does not always say what it rides on: a slider on a
+    slider goes the same way whichever of the two carries it. Where its part
+    is once they have moved does. Every pose the robot was put in was looked
+    at whole, so each of them says where every part was.
+    """
+    by_motor = {j.motor: j for j in joints}
+    for j in _down(joints):
+        if j.motor not in part or j.motor not in sure:
+            continue
+        pts = part[j.motor]
+        pts = pts[Skeleton(joints, None, 0.0).links(pts) == j.motor]  # its own part, not what rides on it
+        if len(pts) < 30:
+            continue
+        up = set(_chain(joints, j.parent))
+        others = [p for p in [None] + sorted(sure) if p != j.parent and p != j.motor and (p is None or j.motor not in _chain(joints, p))]
+        votes = {p: 0 for p in others}
+        for pose, tree, near in views:
+            frames = _frames(joints, pose)
+            there = lambda p: float((tree.query(apply(frames.get(p, np.eye(4)) @ j.motion(pose[j.motor]), pts))[0] < max(near, j.eyes.near)).mean())  # noqa: B023
+            here = there(j.parent)
+            for p in others:
+                share = there(p)
+                # A part moved along itself still lies on its own sides, all but its ends. So it is
+                # not asked that one place fails outright: all of it is seen in one, and not in the other.
+                if share >= 0.97 and here <= share - 0.08:
+                    votes[p] += 1
+                elif here >= 0.97 and share <= here - 0.08:
+                    votes[p] -= len(views)  # seen once where it hangs now and not there: that settles it
+        best = max(votes, key=votes.get, default=None)
+        if best is None or votes[best] < 2:
+            continue
+        # where two would do, the one nearest to where it hangs now
+        best = next((p for p in others if votes[p] == votes[best] and (p in up or by_motor.get(p) and by_motor[p].parent in up | {j.parent})), best)
+        say(f"motor {j.motor}: rides on {'the base' if best is None else best}, not {'the base' if j.parent is None else j.parent}: that is where its part was in other poses")
+        j.parent = best
 
 
 def _hang(joints: list, j, parent, part: dict, say, shown) -> None:

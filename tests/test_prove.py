@@ -47,3 +47,41 @@ def test_a_wrong_axis_does_not_get_through(learned):
     assert said
     # and nothing that rides on it was moved somewhere else because of it
     assert all(q.parent == truth["parent"][q.motor] for q in joints if q.seen and q.motor != j.motor)
+
+
+def test_a_slider_on_a_slider_is_hung_where_its_part_was_seen():
+    """It moves the same way whichever of the two carries it. Where its part is once both have moved does not."""
+    from scipy.spatial import cKDTree
+
+    from lamportos.discover import Joint
+    from lamportos.geometry import apply, slide
+    from lamportos.prove import _seat
+
+    gx, gy = np.meshgrid(np.arange(0, 0.04, 0.002), np.arange(0, 0.03, 0.002))
+    part = np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, 0.1)])
+    rest = part + [0.3, 0, 0]
+
+    class View:
+        focus, near, cloud = None, 0.003, np.vstack([part, rest])
+
+    def slider(motor, axis, parent, carries):
+        T = slide(np.array(axis, float), 0.03)
+        after = cKDTree(np.vstack([apply(T, part) if carries else part, rest]))
+        return Joint(motor, seen=True, kind="slider", axis=np.array(axis, float), point=np.zeros(3), per_tick=1e-4, parent=parent, T=T, eyes=View, after=after)
+
+    def joints():  # the lift is thought to ride on the rail. It rides on the carriage, which rides on the rail
+        return [slider(0, [0, 0, 1], 1, True), slider(1, [1, 0, 0], None, False), slider(2, [0, 1, 0], 1, False)]
+
+    def view(lift, rail, carriage):
+        truly = slide(np.array([1.0, 0, 0]), rail * 1e-4) @ slide(np.array([0, 1.0, 0]), carriage * 1e-4) @ slide(np.array([0, 0, 1.0]), lift * 1e-4)
+        return np.array([lift, rail, carriage], float), cKDTree(np.vstack([apply(truly, part), rest])), 0.003
+
+    seen, said = joints(), []
+    _seat(seen, {0: part}, [view(200, 300, 500), view(-100, 600, -400)], {0, 1, 2}, said.append)
+    assert seen[0].parent == 2 and len(said) == 1
+    seen, said = joints(), []
+    _seat(seen, {0: part}, [view(200, 300, 500)], {0, 1, 2}, said.append)  # one pose is not enough to go by
+    assert seen[0].parent == 1 and not said
+    seen, said = joints(), []
+    _seat(seen, {0: part}, [view(200, 300, 0), view(-100, 600, 0)], {0, 1, 2}, said.append)  # the carriage never moved: nothing to tell them by
+    assert seen[0].parent == 1 and not said
