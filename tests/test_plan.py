@@ -80,3 +80,21 @@ def test_the_straight_way_is_blocked_and_the_planned_one_is_not(cluttered):
         at = stop
     body.scatter([])
     body.reset()
+
+
+def test_of_several_places_to_end_up_it_takes_one_it_can_get_to(cluttered):
+    body, model = cluttered
+    rng = np.random.default_rng(5)
+    link, point = max(model.tips(), key=lambda tip: len(model.chain(tip[0])))
+    target, pose = blocked(body, model, link, point, rng)
+    from lamportos.reach import look_out
+
+    things = look_out(body, model, link, model.home, [pose])
+    room = Room(model, link, model.home, things)
+    inside = np.round(model.home + (pose - model.home) * 0.5)  # where the ball is
+    assert not room.clear(inside)
+    assert room.path(model.home, [inside]) is None
+    path = room.path(model.home, [inside, pose])
+    assert path is not None and np.array_equal(path[-1], pose)
+    body.scatter([])
+    body.reset()

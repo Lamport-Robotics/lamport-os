@@ -54,9 +54,9 @@ class Room:
     def clear(self, ticks) -> bool:
         """Could the limb be here at all, going by what the cameras saw and where it was stopped?
 
-        Half a grain from a thing is touching it.
+        A grain from a thing is touching it: that is how well either is placed.
         """
-        return self._unstopped(ticks) and self.gap(ticks) > 0.25
+        return self._unstopped(ticks) and self.gap(ticks) > 0.5
 
     def _unstopped(self, ticks) -> bool:
         if not len(self._stops):
@@ -83,14 +83,20 @@ class Room:
         return all(self.free(a + (b - a) * s / steps) for s in range(steps, 0, -1))
 
     def path(self, a, b, seed=0, most=1500):
-        """Poses to pass through on the way from a to b, b last. None if no way was found in time."""
-        a, b = np.asarray(a, float), np.asarray(b, float)
-        if not self.clear(b):
+        """Poses to pass through on the way from a to b, b last. None if no way was found in time.
+
+        b can be several poses that would all do. They are searched for together,
+        and the way ends at whichever of them turns out to be the one to get to.
+        """
+        a = np.asarray(a, float)
+        goals = [g for g in np.atleast_2d(np.asarray(b, float)) if self.clear(g)]
+        if not goals:
             return None
         scale = self.model.per_tick[self.chain]
-        self._ends = [(end[self.chain] * scale, 0.8 * self.gap(end)) for end in (a, b)]
-        if self.line(a, b):
-            return [b]
+        self._ends = [(end[self.chain] * scale, 0.8 * self.gap(end)) for end in [a] + goals]
+        for g in goals:
+            if self.line(a, g):
+                return [g]
         if most <= 0:
             return None
         model, chain = self.model, self.chain
@@ -104,7 +110,7 @@ class Room:
 
         rng, stride, budget = np.random.default_rng(seed), 0.15, self.checks + most
         first = ([(a[chain] - lo) / span], [-1])  # one tree grows from where the limb is
-        trees = [first, ([(b[chain] - lo) / span], [-1])]  # the other from where it should end up
+        trees = [first, ([(g[chain] - lo) / span for g in goals], [-1] * len(goals))]  # the other from every place it could end up
 
         def grow(tree, towards):
             """One stride from the nearest pose in a tree towards a point. Returns the new pose's place in the tree."""
@@ -133,7 +139,9 @@ class Room:
                         break
                 if met is not None:
                     way = _join(trees, got, met)
-                    return self._tidy(way if trees[0] is first else way[::-1], full, a, b)
+                    way = way if trees[0] is first else way[::-1]
+                    end = min(goals, key=lambda g: np.linalg.norm((g[chain] - lo) / span - way[-1]))  # the goal this way ends at
+                    return self._tidy(way, full, a, end)
             trees.reverse()
         return None
 
