@@ -45,36 +45,36 @@ What a depth camera you can buy does to them is further down.
 
 | body | motors | reported | turn or slide | rides on | axis, median (worst) | units, median (worst) |
 |---|---|---|---|---|---|---|
-| Franka Panda, arm and gripper | 9 | 9 | 9 of 9 | 9 of 9 | 0.07° (0.81°), 0.48 mm | 0.15 % (0.31 %) |
-| Unitree G1 | 29 | 27 | 27 of 27 | 27 of 27 | 0.16° (1.6°), 0.65 mm | 0.16 % (1.36 %) |
-| Shadow Hand | 24 | 23 | 23 of 23 | 23 of 23 | 0.11° (1.67°), 0.02 mm | 0.03 % (4.09 %) |
-| 100 random bodies | 805 | 780 | 780 of 780 | 779 of 780 | 0.13° (6.13°), 0.33 mm | 0.13 % (5.08 %) |
+| Franka Panda, arm and gripper | 9 | 9 | 9 of 9 | 9 of 9 | 0.05° (0.19°), 0.42 mm | 0.12 % (0.24 %) |
+| Unitree G1 | 29 | 27 | 27 of 27 | 27 of 27 | 0.08° (0.70°), 0.17 mm | 0.08 % (0.27 %) |
+| Shadow Hand | 24 | 24 | 24 of 24 | 24 of 24 | 0.16° (0.97°), 0.02 mm | 0.03 % (0.97 %) |
+| 100 random bodies | 805 | 783 | 783 of 783 | 783 of 783 | 0.08° (2.50°), 0.17 mm | 0.07 % (2.11 %) |
 
-"Reported" is how many motors it was willing to give an answer for. The rest it measured, failed its
-own check on, and left out: the G1's two ankle rolls and the Shadow thumb base turn a part about its
-own length, and in the random bodies most are joints jammed against another part. "Rides on" is graded
-against the nearest joint up the chain that was reported. In 79 of the 100 random bodies every joint was
-reported and right; over all of them the 95th percentile is 0.50° on the axis and 0.75 % on the units.
+"Reported" is how many motors it was willing to give an answer for. The G1's two ankle rolls turn a
+part about its own length and are not seen. In the random bodies the 22 that are missing are nearly
+all joints jammed against another part in the start pose. "Rides on" is graded against the nearest
+joint up the chain that was reported. In 82 of the 100 random bodies every joint was reported and
+right; over all of them the 95th percentile is 0.28° on the axis and 0.34 % on the units.
 
 A skeleton measured in one pose can be wrong in ways that pose cannot show. So every joint is tried
 again in four other poses, and what the skeleton says a step will do either happens there or it does
 not. What that changed:
 
-- Shadow Hand. The joint that swings the middle finger sideways sits between two other fingers and
-  can barely move at the start. It used to come out 66° off and in the wrong place in the chain, which
-  left three joints of that finger on the wrong parent. It is now caught in another pose, measured
-  again where it has room, and put back in order. All 23 are right.
+- Shadow Hand. The two joints at the base of the thumb come out of the first pass in the wrong
+  order. In another pose that shows, and they change places. All 24 are right.
 - Panda and G1. Every joint held. Nothing was changed.
-- Random bodies. Five joints in four bodies come out of the first pass wrong. Two are mended, one is
-  left out and said so, and two get through: an axis 6° off, and a joint hung on a neighbour that
-  can barely move at the start, so both readings of the chain fit what is seen. No joint that was
-  right was changed or left out.
-- One random body used to come out wrong for a different reason. A part came back from a test move
-  caught on its neighbour, 4° short of the start pose, and everything after that was measured from
-  there. Discovery now reads the encoders on the way back, and if it is not back it goes out again and
-  returns until it is. That body is right now, and reaching on it went from 14 misses to 2.
+- Random bodies. Three joints in two bodies come out of the first pass wrong. One has its axis
+  taken from another pose. One is a slider riding on a slider, which moves the same way whichever
+  of the two carries it: it is hung where its part was seen to be once both had moved. One fits
+  nowhere, is left out, and it says so. Nothing with the wrong parent or an axis more than 3° off
+  gets through, the worst axis left is 2.5°, and no joint that was right was changed or left out.
 
-The check costs looks. The G1 took 595 (520 without it), the Panda 133, the Shadow Hand 684.
+A part can come back from a test move caught on its neighbour, a few degrees short of the start
+pose, and everything after that would be measured from there. Discovery reads the encoders on the
+way back, and if it is not back it goes out again and returns until it is. That happened once on
+the G1 and 13 times on the Shadow Hand, and every time the part came free.
+
+The G1 took 716 looks, the Panda 164, the Shadow Hand 1094.
 
 The picture is the G1 as it came out: grey is what never moved, each colour is what one joint carries,
 each line is an axis. One run each, camera noise seeded, so the last digit moves from run to run.
@@ -88,31 +88,22 @@ drawn again. The miss is the simulator's: how far the end of the limb really is 
 
 | body | limbs | reaches | without looking, median (worst) | one look | two looks |
 |---|---|---|---|---|---|
-| Franka Panda | 2 fingertips | 60 | 3.19 mm (17.98) | 0.08 mm (7.02) | 0.07 mm (4.27) |
-| Unitree G1, 1.45 m across | 2 hands, 2 feet | 60 | 3.70 mm (16.20) | 0.17 mm (4.33) | 0.15 mm (2.88) |
-| Shadow Hand | 5 fingertips | 60 | 0.12 mm (2.73) | 0.03 mm (0.19) | 0.03 mm (0.11) |
-| 100 random bodies, about 0.78 m across | 265 | 1060 | 0.37 mm (205) | 0.13 mm (158) | 0.12 mm (159) |
+| Franka Panda | 2 fingertips | 60 | 2.01 mm (6.57) | 0.07 mm (0.17) | 0.06 mm (0.17) |
+| Unitree G1, 1.45 m across | 2 hands, 2 feet | 60 | 2.21 mm (11.27) | 0.13 mm (0.36) | 0.12 mm (0.29) |
+| Shadow Hand | 5 fingertips | 60 | 0.18 mm (0.44) | 0.03 mm (0.13) | 0.03 mm (0.12) |
+| 100 random bodies, about 0.78 m across | 266 | 1064 | 0.25 mm (66.11) | 0.09 mm (1.17) | 0.08 mm (1.02) |
 
 "Without looking" is the model alone: solve, move, done. A look is one close-up of the end of the
-limb and one small move to take out the gap it shows. After one look the 95th percentile is 0.19 mm
-on the Panda, 0.45 on the G1, 0.10 on the Shadow Hand and 0.50 on the random bodies.
+limb and one small move to take out the gap it shows. After one look the 95th percentile is 0.15 mm
+on the Panda, 0.31 on the G1, 0.08 on the Shadow Hand and 0.25 on the random bodies.
 
-The worst rows are single reaches. The Panda's is a point close to its own base, where the hand
-stops against the base on every way it tries. The G1's is one foot that a second look brings to
-2.9 mm.
+No reach in the table is more than 1.17 mm out after a look. On the random bodies the model alone
+leaves 22 of the 1064 more than 2 mm out, and the look brings in every one of them.
 
-On the random bodies 27 of the 1060 are still more than 2 mm out after a look. Where they are:
-
-- 15 stopped short against another part of the body. The worst, 158 mm, is one of these. This is
-  the largest group and it is not solved, see below.
-- 4 are in the two bodies with a wrong joint that the check missed. In one the looks pull the reach
-  in from 14 to 40 mm down to 3 to 10. In the other a reach is 40 mm out and could not be looked at.
-- 4 are in two bodies where the look reports the point as reached when it is 3 to 5 mm away.
-- 4 could not be looked at, because the part did not match what the cameras saw, and stayed where
-  the model alone had put them, 2 to 5 mm out.
-
-A look made a reach worse by more than half a millimetre once, and the second look took it back.
-Before, with the wrong body in the set, that happened eleven times.
+A limb with joints to spare has many ways to hold its end on the same point, and the shortest one
+on paper can end inside the robot. When a motor stops short the limb backs out and takes the next
+way, and only when none goes straight does it move its joints one at a time. That happened 109
+times in the 1064 reaches, and 29 times in the G1's 60. None of them ended short.
 
 <p align="center"><img src="media/hand.gif" alt="Shadow Hand putting one fingertip after another on points it is shown" width="420"></p>
 
@@ -123,15 +114,14 @@ turn the limb had in the pose the target was made from:
 
 | body | reaches | without looking | one look | two looks |
 |---|---|---|---|---|
-| Franka Panda | 60 | 3.13 mm, 0.95° | 0.13 mm, 0.09° | 0.10 mm, 0.09° |
-| Unitree G1 | 60 | 4.95 mm, 0.90° | 0.22 mm, 0.07° | 0.17 mm, 0.06° |
-| Shadow Hand | 60 | 0.19 mm, 0.17° | 0.05 mm, 0.12° | 0.05 mm, 0.12° |
-| 100 random bodies | 1060 | 0.35 mm, 0.13° | 0.13 mm, 0.06° | 0.12 mm, 0.05° |
+| Franka Panda | 60 | 1.96 mm, 0.26° | 0.12 mm, 0.09° | 0.10 mm, 0.08° |
+| Unitree G1 | 60 | 2.86 mm, 0.50° | 0.16 mm, 0.07° | 0.14 mm, 0.07° |
+| Shadow Hand | 60 | 0.19 mm, 0.17° | 0.05 mm, 0.12° | 0.04 mm, 0.11° |
+| 100 random bodies | 1064 | 0.25 mm, 0.09° | 0.10 mm, 0.04° | 0.09 mm, 0.04° |
 
-Medians. After one look the worst on the Panda is 0.48 mm and 0.31°, on the Shadow Hand 0.27 mm and
-0.33°. On the G1 the 95th percentile is 0.85 mm and 0.21°, and one hand never got there: it stopped
-25 mm and 4° short against the body. On the random bodies the 95th percentile is 0.40 mm and 0.19°,
-and 10 of the 1060 are more than 2 mm out after a look.
+Medians. After one look the worst on the Panda is 0.34 mm and 0.23°, on the Shadow Hand 0.20 mm and
+0.32°, on the G1 1.43 mm and 0.30°. On the random bodies the 95th percentile is 0.31 mm and 0.13°,
+the worst 1.55 mm and 0.63°.
 
 A limb with fewer than six joints cannot take any turn at any point. The targets here come from
 poses of the same limb, so they can be met. Asked for one that cannot, it trades position against
@@ -150,21 +140,25 @@ Looking first:
 
 | body | reaches | got there, touched nothing | got there, touched something | did not get there | times an object was hit |
 |---|---|---|---|---|---|
-| Franka Panda | 40 | 27 | 2 | 11 | 7 |
-| Unitree G1 | 32 | 26 | 0 | 6 | 0 |
-| Shadow Hand | 20 | 19 | 1 | 0 | 1 |
+| Franka Panda | 40 | 39 | 1 | 0 | 1 |
+| Unitree G1 | 32 | 30 | 0 | 2 | 0 |
+| Shadow Hand | 20 | 20 | 0 | 0 | 0 |
 
 The same reaches without the look, going straight and trying another way when stopped:
 
 | body | reaches | got there, touched nothing | got there, touched something | did not get there | times an object was hit |
 |---|---|---|---|---|---|
-| Franka Panda | 40 | 13 | 18 | 9 | 17365 |
-| Unitree G1 | 32 | 15 | 13 | 4 | 3335 |
-| Shadow Hand | 20 | 6 | 13 | 1 | 7798 |
+| Franka Panda | 40 | 11 | 29 | 0 | 5902 |
+| Unitree G1 | 32 | 17 | 15 | 0 | 2254 |
+| Shadow Hand | 20 | 7 | 10 | 3 | 27528 |
 
 "Got there" is under 2 mm after the looks. Where it found no way it stayed where it was instead of
-pushing: 15 of the 17 reaches that did not get there touched nothing. Where it got there the miss
-is the same as with nothing around.
+pushing: that happened twice, both on the G1, and neither touched anything. Where it got there the
+miss is the same as with nothing around.
+
+With things about, which way the limb ends up matters more than which is shortest. It works out up
+to 64 ways of holding its end on the point, keeps the ones that leave it the most room, and looks
+for a way to all of them at once.
 
 In the film every frame is what the cameras see at that moment. The colours come from the model:
 each point takes the colour of the joint the model says carries the surface there, and what the
@@ -174,61 +168,72 @@ model cannot place on the robot is pale. The number is the simulator's.
 
 The numbers above are the plain camera's: it moves in as close as it likes and its error is a
 thousandth of the distance. `STEREO` in `lamportos/sim.py` is a stereo depth camera as the small
-ones are sold: nothing closer than 25 cm, 640 pixels across 60°, depth noise of 2.5 mm at a metre
-growing with the square of the distance, and each placement known to a millimetre and a tenth of a
-degree. These are assumptions taken from data sheets, not measurements of one camera.
+ones are sold, on a rig that stays where it is put:
+
+- nothing closer than 25 cm, 640 pixels across 60°
+- depth noise of 2.5 mm at a metre in one frame, growing with the square of the distance
+- a look is 16 frames averaged while nothing moves, and three tenths of the noise is taken to be
+  the same in every frame, so it does not average out
+- every placement is known to a millimetre and a tenth of a degree, and two looks from the same
+  place are off by the same amount
+
+These are assumptions taken from data sheets, not measurements of one camera.
 
 | body | joints reported | rides on | axis, median (worst) | reach after one look, median (worst) |
 |---|---|---|---|---|
-| test arm, 5 joints | 5 of 5 | 5 of 5 | 0.35° (2.33°) | 1.12 mm (2.44) |
-| Franka Panda | 6 of 9 | 6 of 6 | 0.85° (2.93°) | 2.15 mm (18.73) |
-| Unitree G1 | 20 of 29 | 20 of 20 | 0.41° (2.58°) | 1.73 mm (4.76) |
-| Shadow Hand | 7 of 24 | 7 of 7 | 8.4° (17°) | not run |
-| 100 random bodies | 700 of 805 | 691 of 700 | 0.67° (117°) | 1.10 mm (68) |
+| test arm, 5 joints | 5 of 5 | 5 of 5 | 0.09° (0.42°) | 1.00 mm (2.26) |
+| Franka Panda | 9 of 9 | 9 of 9 | 0.13° (0.74°) | 1.20 mm (17.85) |
+| Unitree G1 | 29 of 29 | 29 of 29 | 0.24° (0.60°) | 1.41 mm (3.24) |
+| Shadow Hand | 23 of 24 | 20 of 23 | 2.23° (42°) | 1.48 mm (5.53) |
+| 100 random bodies | 772 of 805 | 771 of 772 | 0.25° (14.85°) | 0.98 mm (17.83) |
 
 Everything in a row is with this camera: the skeleton, the model built from it, and the looks. The
-test arm is the small one in `tests/arm.py`. The Panda reaches with its hand, because neither
-finger was found.
+test arm is the small one in `tests/arm.py`.
 
 What that says:
 
-- Reaching lands one to two millimetres from the point after a look, about ten times the plain
-  camera.
-- The skeleton is the weak part now, not the reach. To see a whole robot in one picture this camera
-  stands one to two metres off, where its noise is 3 to 10 mm. Short travel on a small part, like
-  the Panda's fingers, is lost in that. In 45 of the 100 random bodies every joint was reported and
-  right, against 79 with the plain camera.
-- A hand is out of its reach. A finger joint is a few centimetres long and the camera cannot come
-  closer than 25 cm.
-- The check in other poses was set up on the plain camera. With this one, on the random bodies, it
-  left out 19 joints of which 8 were wrong, and 32 wrong ones got through.
-- Freeing a caught part failed 13 times out of 16 on the G1 with this camera.
-- Scanning the robot from close and stitching the pictures, the way a phone walked round it would,
-  is the way out and is not built.
+- An arm and a humanoid come out whole. The G1's ankle rolls, which the plain camera misses, are
+  found here. In 74 of the 100 random bodies every joint was reported and right, against 82 with
+  the plain camera.
+- Reaching lands about a millimetre from the point, ten times the plain camera. That is how well
+  the camera's own place is known, and a look cannot do better than that. On the random bodies one
+  look is no better than the model alone, 0.98 mm against 0.88 mm in the median. What it buys is
+  the tail: the 95th percentile goes from 4.15 mm to 2.12.
+- Five joints in the random bodies are 3 to 15° off and pass the check in other poses. What the
+  check can tell apart is set by the camera's noise.
+- A hand is at the edge of what this camera resolves. A finger joint is a few centimetres long and
+  the camera cannot come closer than 25 cm. 23 of the Shadow Hand's 24 joints are found, three of
+  them hang on the wrong parent, and the axes are a few degrees off.
+
+`HANDHELD` is the same camera used the hard way: one frame for a look, and put down afresh for
+every look, so no two looks share their placement error. The test arm still comes out whole, its
+axes 0.75° off in the median and 3.8° at worst, and the Panda loses one finger. Nothing lines the
+pictures up with each other yet, the way scanning a robot with a phone would need, so this is
+where it is weakest.
 
 ### What is not solved
 
-- A limb that has to go round its own body. The model knows its surface to a few millimetres, which
-  is too rough to plan between its own parts, and every attempt to plan with it made reaching
-  worse. So with nothing else around it does what it did before: go straight, and if a motor stops,
-  back out and try another way. 15 of 1060 reaches on the random bodies end against the body.
-- Finding a way through clutter fails for about one reach in four on the arm and the humanoid. The
-  planner is a plain two-tree search in joint space with what was seen as obstacles, and it gives
-  up after a fixed number of tries.
+- A joint that is jammed in the start pose is not measured, and is not tried again in the other
+  poses: 22 of 805 in the random bodies.
+- Travel is measured from the start pose, so it stops early where the robot would hit itself
+  there. On the G1 the travel is right for 15 of the 27 joints.
+- A pose within a grain of a thing, about 5 mm on an arm, counts as touching it: at that distance
+  the model cannot tell the two apart. A point that can only be held that way is not gone to.
 - Things are seen once, before the move. Nothing that moves afterwards is noticed.
-- A wrong joint still gets through the check if no pose the robot can reach shows the difference.
+- With the stereo camera a joint a few degrees off still passes the check, and a hand is not
+  measured well enough to use.
+- A camera carried by hand, with nothing to line its pictures up.
 
 What the simulation leaves out, and a real robot will not:
 
 - Servos here are ideal. No sag under load, no backlash, no missed steps.
 - The robot is held by its base. A legged robot has to be on a stand.
-- The camera rig is calibrated and sees from twenty sides. A phone walked around a robot is neither.
+- The camera rig is calibrated and sees from twenty sides.
 - One motor moves one joint. Coupled joints and tendons are not handled.
-- Travel is measured from the start pose, so it stops early where the robot would hit itself.
 - A round part turning about its own length looks the same to a depth camera. If nothing off-centre
   rides on it, that motor is reported as not seen.
-- A servo here checks for contact every hundredth of a radian. A part can slip past a thin edge one
-  way and catch on it coming back, which is how the caught part above happened.
+- A servo here checks for contact every 0.002 rad. A part can still slip past a thin edge one way
+  and catch on it coming back, which is how the caught parts above happened.
 
 ## How it works
 
@@ -238,7 +243,13 @@ itself), then read the joint out of that motion: a rotation gives a hinge and it
 translation gives a slider. The encoder change over the same step gives the units.
 
 Small parts get a second, closer look. On a humanoid a finger is a few pixels from afar, so the
-cameras move in on whatever moved and the measurement is repeated there.
+cameras move in on whatever moved and the measurement is repeated there. If the measurement from
+afar was too poor to follow up close, the close one starts from nothing.
+
+A part that moves over its neighbour hides a strip of it, and a strip that went missing looks like
+one that left. So the looks taken on the way are kept, and one more is taken with the joint turned
+the other way. What any of them shows still in its place was not carried, and the motion is fitted
+again without it.
 
 The tree comes from what each joint carries. A joint further down the chain moves a subset of what
 its ancestors move. When two joints carry exactly the same parts (a shoulder with three axes through
@@ -253,7 +264,8 @@ do not. Nothing is fitted in that check, so a motion read out of noise does not 
 
 A joint that can barely move because a neighbour is in the way (spreading one finger of a closed
 hand) is measured again with the unrelated parts held aside. The encoder alone says which ones to
-move: the ones that buy it more travel.
+move: the ones that buy it more travel. What was held aside was not in its view, so it says nothing
+about whether it carries that.
 
 Everything seen is compared with the first look, so after every move the encoders have to say the
 robot is back where that look was taken. If a part came back caught on another, it goes out again a
@@ -268,10 +280,17 @@ from different poses agree, and if that puts it above a joint it was thought to 
 change places. A joint that fits nowhere is left out with the reason. Too little seen is not a
 verdict either way.
 
+Each of the four poses is also looked at whole. How a joint moves does not always say what it rides
+on: a slider on a slider goes the same way whichever of the two carries it. Where its part is once
+both have moved does, so a joint is hung elsewhere if that is where its part was seen in two poses
+or more.
+
 The model is the skeleton plus the surface. Every point the cameras saw in the start pose is filed
 under the last joint that carries it, small parts from the closest look taken of them. To say where
 a point is now, the joints between it and the base are applied one after the other, each about its
-own axis by what its encoder reads. There are no masses or forces in it.
+own axis by what its encoder reads. There are no masses or forces in it. The end of a limb is picked
+among points that moved into empty space when their joint was measured. A face that slides along
+itself looks the same as a neighbour's face the part moved over, and neither is taken for an end.
 
 Reaching runs the model the other way: damped least squares inside the travel each joint was seen
 to have, from several starting guesses, rounded to whole ticks because that is what a servo takes.
@@ -279,13 +298,16 @@ If a turn is asked for, how far the part is turned from it is one more thing to 
 weighed by the size of the part so that turning it and moving it are counted in the same units.
 
 Before it moves it looks at the space the limb will sweep. Points that stand well clear of its own
-surface, in a clump and not as specks, are things. With none, it takes the answer that moves the
-joints least among those that pass clear of the robot, goes straight, and if a motor stops short it
-backs out and goes another way round, or moves the joints one at a time in another order. With
-things, it plans (`lamportos/plan.py`): two trees grown towards each other in the limb's joint
-space, where a pose is free if the limb's surface there stays a margin away from every point seen.
-The way is shortened, followed in small steps, and the limb halts at the first stop. Where it was
-stopped is remembered and planned around. If no way is found it does not move.
+surface, in a clump and not as specks, are things. With none, it keeps every way of holding the
+point there that the model expects to land, and tries them straight, the shortest move first. If a
+motor stops short it backs out and takes the next. Only when none goes straight does it move the
+joints one at a time, in one order after another. With things, it plans (`lamportos/plan.py`): two
+trees grown towards each other in the limb's joint space, where a pose is free if the limb's
+surface there stays a margin away from every point seen. Of all the ways to hold the point it keeps
+the ones with the most room around the limb, and the second tree grows from all of them, so the way
+ends at whichever can be got to. It is shortened, followed in small steps, and the limb halts at
+the first stop. Where it was stopped is remembered and planned around. If no way
+is found it does not move.
 
 Then it looks. The cameras move in on the end of the limb, the model's idea of that part is fitted
 onto what they see, and that says where the end really is and how it is turned. A few ticks further
@@ -308,8 +330,9 @@ python bench/picture.py path/to/robot.xml out.png
 python bench/film.py path/to/robot.xml model.npz out.gif
 ```
 
-Add `stereo` to `robot.py`, `reach.py` or `many.py` for the camera you can buy. A model learned
-with one camera should not be used with the other.
+Add `stereo` to `robot.py`, `reach.py` or `many.py` for the camera you can buy, or `handheld` for
+that camera put down afresh for every look. A model learned with one camera should not be used with
+another.
 
 The robot models are not in this repo. The ones in the table are from
 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie); any MJCF or URDF that
