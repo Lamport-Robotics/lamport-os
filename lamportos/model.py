@@ -40,17 +40,22 @@ class Model:
             if len(pts) > 8000:
                 pts = pts[np.random.default_rng(0).choice(len(pts), 8000, replace=False)]
             keep = np.linalg.norm(cloud - centre, axis=1) >= radius
+            keep |= cKDTree(pts).query(cloud)[0] > 2 * self.grain  # what the closer look did not show again stays as it was
             cloud = np.concatenate([cloud[keep], pts])
             link = np.concatenate([link[keep], skeleton.links(pts)])
             fine = np.concatenate([fine[keep], np.full(len(pts), view.grain)])
         self.cloud, self.link, self.fine = cloud.astype(np.float32), link.astype(np.int16), fine.astype(np.float32)
         # Close to a joint's axis a point barely moves when the joint does, and whether the
-        # joint carries it is a guess. Further out there is no doubt: remember which is which.
+        # joint carries it is a guess. So is a point that ends up where there was surface
+        # before: a face sliding along itself looks the same as a neighbour's face that the
+        # part moved over and hid. Further out, moving into what was empty, there is no doubt.
         self.firm = np.zeros(len(cloud), bool)
         for j in skeleton.joints:
             mine = link == j.motor
             if j.seen and mine.any():
-                self.firm[mine] = np.linalg.norm(apply(j.T, cloud[mine]) - cloud[mine], axis=1) > 3 * j.eyes.near
+                there = apply(j.T, cloud[mine])
+                far = np.linalg.norm(there - cloud[mine], axis=1) > 3 * j.eyes.near
+                self.firm[mine] = far & (cKDTree(j.eyes.cloud).query(there)[0] > j.eyes.near)
         self._sort()
 
     def _sort(self):
