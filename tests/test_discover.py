@@ -78,3 +78,64 @@ def test_it_notices_when_it_is_not_back_at_the_start(times, astray):
     off = eyes.go({})
     assert eyes.caught == 1 and eyes.astray == astray
     assert (np.abs(off).max() < 2) == (not astray)
+
+
+def sheet(x, y, z=0.0, step=0.002):
+    """A flat patch of points, x and y given as (from, to)."""
+    gx, gy = np.meshgrid(np.arange(*x, step), np.arange(*y, step))
+    return np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, z)])
+
+
+class View:
+    """What discovery keeps of a look: the points, and how close two looks at a still surface come out."""
+
+    def __init__(self, cloud, near=0.003):
+        self.cloud, self.near, self.focus = cloud, near, None
+
+
+def test_a_stray_point_does_not_decide_where_to_look():
+    from lamportos.discover import _clump
+
+    part = sheet((0.50, 0.53), (0.20, 0.22))
+    strays = np.array([[0.0, 0.0, 0.0], [1.0, 0.3, 0.2], [0.2, 0.9, 0.5]])
+    got = _clump(np.vstack([strays, part]), 0.009)
+    assert len(got) == len(part) and np.abs(got - got.mean(0)).max() < 0.03
+
+
+def test_what_is_seen_back_in_its_place_was_not_carried():
+    """A part slides over its neighbour and hides a strip of it. Half way there the strip was still in view."""
+    from scipy.spatial import cKDTree
+
+    from lamportos.discover import _stayed
+    from lamportos.geometry import apply, slide
+
+    part = sheet((0.0, 0.06), (0.0, 0.03))
+    strip = sheet((0.10, 0.14), (0.0, 0.03), z=-0.004)  # where the part ends up, just under it
+    cloud = np.vstack([part, strip])
+    T = slide(np.array([1.0, 0, 0]), 0.10)
+    half = np.vstack([apply(slide(np.array([1.0, 0, 0]), 0.05), part), strip])
+    fit = dict(T=T, moved=np.ones(len(cloud), bool), slides=True, ticks=200.0)  # the strip was hidden, and taken for gone
+    still = _stayed(View(cloud), fit, [(100.0, cKDTree(half))])
+    assert not still[: len(part)].any()
+    assert still[len(part) :].all()
+
+
+def test_a_joint_measured_with_others_held_aside_does_not_claim_them():
+    """What was moved out of its way was not in its view. It cannot say that it carries it, or that it does not."""
+    from scipy.spatial import cKDTree
+
+    from lamportos.discover import Joint, _verdict
+    from lamportos.geometry import apply, slide
+
+    part = sheet((0.0, 0.06), (0.0, 0.03))
+    rest = sheet((0.08, 0.14), (0.04, 0.07))
+    aside = sheet((0.0, 0.06), (0.04, 0.07))  # in the start pose this lay beside the part
+    T = slide(np.array([1.0, 0, 0]), 0.08)
+    j = Joint(0, seen=True, kind="slider", T=T, eyes=View(np.vstack([part, rest])), after=cKDTree(np.vstack([apply(T, part), rest])), pose={1: 300.0})
+    yes, no = _verdict(j, np.vstack([part, rest, aside]))
+    a, b = len(part), len(part) + len(rest)
+    assert yes[:a].all() and no[a:b].all()
+    assert not yes[b:].any() and not no[b:].any()
+    j.pose = {}  # without that, gone from its place and a surface where the motion would put it reads as carried
+    yes, no = _verdict(j, np.vstack([part, rest, aside]))
+    assert yes[b:].all()

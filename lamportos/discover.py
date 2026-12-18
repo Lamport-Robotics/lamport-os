@@ -11,12 +11,13 @@ along.
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .body import Body
 from .geometry import align, apply, inverse, screw, slide, turn
 
-ENOUGH = 25  # a moving part this many grains across is measured well; smaller ones get a closer look
+ENOUGH = 50  # a moving part this many grains across is measured well; smaller ones get a closer look
 MOST = 60000  # points kept from one look; more only costs time
 SURE = 1.5  # a part has to travel this many times the look-to-look scatter to count as measured
 
@@ -42,6 +43,8 @@ class Joint:
     after: cKDTree = field(default=None, repr=False)  # the view once it had moved
     whole: bool = field(default=True, repr=False)  # the view held everything it carries
     pose: dict = field(default_factory=dict, repr=False)  # other motors held aside while it was measured
+    before: cKDTree = field(default=None, repr=False)  # the view before it moved, if others were held aside
+    stayed: cKDTree = field(default=None, repr=False)  # points that left with it in one look and were back in another
 
     def motion(self, ticks: float) -> np.ndarray:
         amount = ticks * self.per_tick
@@ -231,11 +234,29 @@ def _probe(eyes: _Eyes, motor: int) -> Joint:
             break
         again, hint2 = _refine(nearer, motor, best, eyes.near) if best else _both_ways(nearer, motor)
         if again is None and best is not None:
-            break
+            # A rough answer from far off can be too far out to start from. Up close the part is
+            # plain to see: follow it from a small step, as if nothing were known.
+            again, hint2 = _both_ways(nearer, motor)
+            if again is None:
+                break
         eyes, best, hint = nearer, again, hint2
     eyes.go({})
     if best is None:
         return j
+    # A part that moves over its neighbour hides some of it, and what is hidden looks just like
+    # what has left. But it was in plain view on the way there, and it is again with the joint
+    # turned the other way. What any of those looks shows still in its place is not this joint's.
+    looks = list(best.get("looks", []))
+    got = eyes.go({motor: -best["ticks"]})[motor]
+    if abs(got) >= 0.3 * abs(best["ticks"]):
+        cloud = eyes.see()
+        if len(cloud) >= 50:
+            looks.append((got, cKDTree(cloud)))
+    eyes.go({})
+    still = _stayed(eyes, best, looks)
+    if still.any():
+        j.stayed = cKDTree(eyes.cloud[best["moved"]][still])
+        best = _without(eyes, best, still)
     T, ticks = best["T"], best["ticks"]
     angle, axis, point, along = screw(T)
     if best["slides"]:
@@ -254,6 +275,41 @@ def _probe(eyes: _Eyes, motor: int) -> Joint:
     return j
 
 
+def _stayed(eyes: _Eyes, fit, looks) -> np.ndarray:
+    """Of the points a fit took for moving, the ones another look shows still in their place.
+
+    Each look is of the same joint at some other step. A point the joint
+    carries has left its place there too, once the step is big enough to
+    see, unless the part itself has moved into that place.
+    """
+    pts = eyes.cloud[fit["moved"]]
+    angle, axis, point, along = screw(fit["T"])
+    out = np.zeros(len(pts), bool)
+    for got, tree in looks:
+        k = got / fit["ticks"]
+        part = slide(fit["T"][:3, 3], k) if fit["slides"] else turn(axis, point, angle * k)
+        then = apply(part, pts)
+        far = np.linalg.norm(then - pts, axis=1) > 1.5 * eyes.near
+        filled = cKDTree(then).query(pts)[0] < eyes.near
+        out |= far & ~filled & (tree.query(pts)[0] < eyes.near)
+    return out
+
+
+def _without(eyes: _Eyes, fit, still):
+    """The same fit with some of the points it took for moving left out. Unchanged if too few are left."""
+    if not still.any():
+        return fit
+    moved = fit["moved"].copy()
+    moved[np.flatnonzero(moved)[still]] = False
+    if moved.sum() < max(20, 0.3 * fit["moved"].sum()):
+        return fit
+    tree = fit["after"]
+    T, miss = align(eyes.cloud[moved], tree.data, tree, fit["T"], reach=2 * eyes.near, keep=0.95, only_shift=fit["slides"])
+    if miss > eyes.near:
+        return fit
+    return {**fit, "T": T, "moved": moved}
+
+
 def _cut(eyes: _Eyes, moved) -> bool:
     """Does the moving part run past the edge of this view?"""
     if not eyes.focus:
@@ -262,9 +318,18 @@ def _cut(eyes: _Eyes, moved) -> bool:
     return bool(out.mean() > 0.02)
 
 
+def _clump(pts, reach):
+    """The biggest clump among some points. Stray ones, alone in their corner, must not decide where to look."""
+    if len(pts) < 3:
+        return pts
+    tree = cKDTree(pts)
+    _, label = connected_components(tree.sparse_distance_matrix(tree, reach), directed=False)
+    return pts[label == np.argmax(np.bincount(label))]
+
+
 def _target(eyes: _Eyes, best, hint):
     """Where to look next, or None when the current view is good enough."""
-    pts = eyes.cloud[best["moved"]] if best else hint
+    pts = eyes.cloud[best["moved"]] if best else _clump(hint, 3 * eyes.near)
     if len(pts) < 3:
         return None
     centre = np.median(pts, 0)
@@ -340,7 +405,9 @@ def _holds(eyes: _Eyes, motor: int, fit) -> bool:
     pts = pts[np.linalg.norm(apply(half, pts) - pts, axis=1) > 2 * eyes.near]
     if len(pts) < 20:
         return False
-    return bool((cKDTree(cloud).query(apply(half, pts))[0] < eyes.near).mean() > 0.8)
+    tree = cKDTree(cloud)
+    fit["looks"] = fit.get("looks", []) + [(got, tree)]
+    return bool((tree.query(apply(half, pts))[0] < eyes.near).mean() > 0.8)
 
 
 def _rate(fit):
@@ -399,7 +466,7 @@ def _fit(eyes, cloud, tree, guess, reach):
 
 def _grow(eyes: _Eyes, motor: int, sign: int):
     """Step further and further one way until the motion is easy to measure."""
-    found, hint, step = None, np.zeros((0, 3)), 2.0
+    found, hint, step, looks = None, np.zeros((0, 3)), 2.0, []
     for _ in range(20):
         got = eyes.go({motor: sign * step})[motor]
         stuck = abs(got) < 0.9 * step
@@ -419,11 +486,12 @@ def _grow(eyes: _Eyes, motor: int, sign: int):
         fit, gone = _fit(eyes, cloud, tree, guess, reach)
         hint = gone if len(gone) else hint
         if fit:
-            fit["ticks"], fit["size"] = got, _size(fit, eyes)
+            fit["ticks"], fit["size"], fit["looks"] = got, _size(fit, eyes), looks[-2:]
             agreed = fit["big"] and found is not None and _agree(found, fit)
             found = fit
             if fit["size"] >= 1 and agreed:
                 break
+        looks.append((got, tree))
         if stuck:
             break
         step *= 2
@@ -479,8 +547,17 @@ def _verdict(joint: Joint, pts: np.ndarray):
         stays = joint.after.query(pts[inside])[0] < near
         lands = joint.after.query(apply(joint.T, pts[inside]))[0] < near
         yes[inside], no[inside] = lands & ~stays, stays & ~lands
+        if joint.stayed is not None:
+            yes[inside] &= joint.stayed.query(pts[inside])[0] > 0.5 * near
     if joint.whole:  # nothing outside its view moves with it
         no[~inside] = True
+    if joint.pose:
+        # It was measured with other parts held aside. What was not in its view to begin with
+        # is one of those, or was hidden behind one: it has nothing to say about either.
+        if joint.before is None:
+            joint.before = cKDTree(view.cloud)
+        absent = joint.before.query(pts)[0] > near
+        yes[absent], no[absent] = False, False
     return yes, no
 
 
