@@ -111,7 +111,10 @@ def _get_there(body: Body, model: Model, link: int, point, target, turn, each):
     for again in range(TRIES):
         # Straight there, if any of them can be had that way. If not, around the things and around every
         # place it was stopped before, to whichever of them the search gets to first.
-        path = room.path(start, [g[0] for g in goals], seed=again, most=6000) if goals else None
+        ends = [g[0] for g in goals]
+        path = room.path(start, ends, seed=again, most=6000) if goals else None
+        if path is None and goals:  # a search that got nowhere is begun again from nothing, and given longer
+            path = room.path(start, ends, seed=again + TRIES, most=14000)
         if path is None:
             break
         way = next(g for g in goals if np.array_equal(g[0], path[-1]))
