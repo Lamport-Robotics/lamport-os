@@ -7,26 +7,36 @@ sensors done with ray casts, with noise.
 
 There are two kinds of camera. The plain one gets as close as it likes, always
 fills its picture with what it is asked to look at, and is off by a thousandth
-of the distance. STEREO is what a depth camera you can buy does, see below.
+of the distance. STEREO is what a depth camera you can buy does, see below,
+and HANDHELD is that camera used the hard way.
 
 Servos are ideal: they go where they are told unless a joint limit or another
 part of the robot is in the way, and then they stop there. No sag, no backlash.
 """
+import zlib
+
 import mujoco
 import numpy as np
 
 HINGE, SLIDE = int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)
+FINE = 0.002  # radians between a servo's checks for contact, a tenth of that in metres for a slider
 
-# A stereo depth camera carried from place to place. These are assumptions, set to
-# what the common small ones are sold as, not measurements of any one of them:
+# Stereo depth cameras. These are assumptions, set to what the common small ones are
+# sold as, not measurements of any one of them:
 STEREO = dict(
     nearest=0.25,  # metres: closer than this it gives nothing, so small parts fill only part of the picture
     pitch=np.radians(60) / 640,  # one pixel: a 60 degree view, 640 across
-    noise=0.0025,  # depth error at one metre, in metres. It grows with the square of the distance
+    noise=0.0025,  # depth error of one frame at one metre, in metres. It grows with the square of the distance
+    frames=16,  # frames averaged into a look while nothing moves
+    stuck=0.3,  # the share of a frame's error that is the same in every frame and does not average out
     scale=0.002,  # each placement reads all its depths long or short by about this share
-    shift=0.001,  # metres: how well it is known where the camera stood
-    tilt=np.radians(0.1),  # and which way it pointed
+    shift=0.001,  # metres: how well it is known where the camera stands
+    tilt=np.radians(0.1),  # and which way it points
+    stays=True,  # the cameras are left where they are for as long as they look at the same thing
 )
+# The same camera carried by hand: put down afresh for every single look, one frame each.
+HANDHELD = dict(STEREO, frames=1, stuck=0.0, stays=False)
+CAMERAS = {"stereo": STEREO, "handheld": HANDHELD}
 
 
 class SimBody:
@@ -34,7 +44,7 @@ class SimBody:
         self._m = _load(model, things, key)
         m, self._d = self._m, mujoco.MjData(self._m)
         d, rng = self._d, np.random.default_rng(seed)
-        self._rng = rng
+        self._rng, self._seed = rng, seed
         k = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, key)
         if k >= 0:
             mujoco.mj_resetDataKeyframe(m, d, k)
@@ -82,12 +92,13 @@ class SimBody:
         for i in np.flatnonzero(np.abs(goal - d.qpos[self._adr]) > 1e-9):
             # each servo runs to its target on its own and stops if something is in the way
             adr, start = self._adr[i], d.qpos[self._adr[i]]
-            fine = 0.01 if self._hinge[i] else 0.001  # radians or metres between contact checks
+            fine = FINE if self._hinge[i] else FINE / 10  # radians or metres between contact checks
             steps = max(1, int(np.ceil(abs(goal[i] - start) / fine)))
             for s in range(1, steps + 1):
                 before = d.qpos[adr]
                 d.qpos[adr] = start + (goal[i] - start) * s / steps
-                mujoco.mj_forward(m, d)
+                mujoco.mj_kinematics(m, d)
+                mujoco.mj_collision(m, d)
                 new = self._contacts() - self._touching
                 if new:
                     loose = any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair)
@@ -102,7 +113,8 @@ class SimBody:
             rig = _rig(*self._whole, 1.5, self._cameras, self._pixels, cam)
         else:
             rig = _rig(np.asarray(centre, float), radius, 1.1, self._cameras, self._pixels, cam)
-        for origin, vec in rig:
+        view = zlib.crc32(np.round(np.r_[centre, radius] * 1e6).astype(np.int64).tobytes()) if centre is not None else 0
+        for i, (origin, vec) in enumerate(rig):
             n = len(vec)
             geom, dist = np.zeros(n, np.int32), np.zeros(n)
             mujoco.mj_multiRay(m, d, origin, vec.ravel(), self._groups, 1, -1, geom, dist, None, n, 1e3)
@@ -111,12 +123,15 @@ class SimBody:
                 far = dist[hit] * (1 + self._noise * self._rng.standard_normal(hit.sum()))
                 out.append(origin + vec[hit] * far[:, None])
                 continue
-            far = dist[hit] + cam["noise"] * dist[hit] ** 2 * self._rng.standard_normal(hit.sum())
-            far *= 1 + cam["scale"] * self._rng.standard_normal()
-            # the picture is put into the common frame from where the camera is thought to be, which is a little off
-            lean = cam["tilt"] * self._rng.standard_normal(3)
+            noise = cam["noise"] * np.sqrt(1 / cam.get("frames", 1) + cam.get("stuck", 0) ** 2)
+            far = dist[hit] + noise * dist[hit] ** 2 * self._rng.standard_normal(hit.sum())
+            # The picture is put into the common frame from where the camera is thought to be, which is
+            # a little off. A camera left in its place is off the same way in every look from there.
+            off = np.random.default_rng([self._seed, view, i]) if cam.get("stays") else self._rng
+            far *= 1 + cam["scale"] * off.standard_normal()
+            lean = cam["tilt"] * off.standard_normal(3)
             seen = vec[hit] * far[:, None]
-            out.append(origin + cam["shift"] * self._rng.standard_normal(3) + seen + np.cross(lean, seen))
+            out.append(origin + cam["shift"] * off.standard_normal(3) + seen + np.cross(lean, seen))
         out = np.concatenate(out)
         if centre is not None:
             out = out[np.linalg.norm(out - centre, axis=1) <= radius]
@@ -270,10 +285,13 @@ def _rig(centre, radius, wide, cameras, pixels, cam):
 
     The plain camera stands three radii off and spends all its pixels on the
     ball. One with a nearest distance stays that far from the ball, and with
-    a fixed pixel size a small ball then gets few of them.
+    a fixed pixel size a small ball then gets few of them. Its error grows
+    fast with distance, so it stands as close as its field of view lets it.
     """
     reach, half = max(3.0 * radius, cam.get("nearest", 0) + radius), wide * radius
     if "pitch" in cam:
+        reach = max(2.2 * radius, cam["nearest"] + radius)
+        half = min(wide, 1.2) * radius  # at 2.2 radii that is a view 57 degrees across
         pixels = int(np.clip(np.ceil(2 * np.arctan(half / reach) / cam["pitch"]), 8, pixels))
     g = np.linspace(-1, 1, pixels) * half / reach
     gx, gy = np.meshgrid(g, g)
