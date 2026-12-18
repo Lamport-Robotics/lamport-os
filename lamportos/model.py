@@ -1,0 +1,240 @@
+"""The skeleton turned into something to plan with.
+
+Given where every motor is, the model says where any point of the robot is.
+Run the other way, it says where the motors have to go to put a point
+somewhere. Everything is kept as discovery saw it in the start pose: the joint
+axes as they lay then, the surface as it looked then. Motor positions go in
+and come out in the robot's own raw ticks.
+"""
+import numpy as np
+from scipy.spatial import cKDTree
+
+from .geometry import apply, slide, turn
+
+_KEPT = ("known", "hinge", "axis", "point", "per_tick", "lo", "hi", "parent", "home", "cloud", "link", "firm", "fine", "grain")
+
+
+class Model:
+    def __init__(self, skeleton):
+        n = len(skeleton.joints)
+        self.known = np.array([j.seen for j in skeleton.joints])
+        self.hinge = np.array([j.seen and j.kind == "hinge" for j in skeleton.joints])
+        self.axis, self.point = np.zeros((n, 3)), np.zeros((n, 3))
+        self.per_tick, self.lo, self.hi = np.zeros(n), np.zeros(n), np.zeros(n)
+        self.parent = np.full(n, -1)
+        for j in skeleton.joints:
+            if j.seen:
+                self.axis[j.motor], self.point[j.motor], self.per_tick[j.motor] = j.axis, j.point, j.per_tick
+                self.lo[j.motor], self.hi[j.motor] = sorted((j.lo, j.hi))
+                self.parent[j.motor] = -1 if j.parent is None else j.parent
+        self.home = np.asarray(skeleton.home, float)
+        self.grain = float(skeleton.grain)
+        cloud, link = skeleton.cloud, skeleton.links()  # link: the motor of the last joint carrying each point, -1 for the base
+        fine = np.full(len(cloud), self.grain)  # how sharp the look was that each point comes from
+        # Small parts were measured in a closer look. Wherever one was taken it replaces
+        # the coarser picture, the closest look last.
+        views = {id(j.eyes): j.eyes for j in skeleton.joints if j.seen and j.eyes.focus and np.isfinite(j.eyes.grain)}
+        for view in sorted(views.values(), key=lambda v: -v.focus[1]):
+            centre, radius = view.focus[0], 0.98 * view.focus[1]
+            pts = view.cloud[np.linalg.norm(view.cloud - centre, axis=1) < radius]
+            if len(pts) > 8000:
+                pts = pts[np.random.default_rng(0).choice(len(pts), 8000, replace=False)]
+            keep = np.linalg.norm(cloud - centre, axis=1) >= radius
+            cloud = np.concatenate([cloud[keep], pts])
+            link = np.concatenate([link[keep], skeleton.links(pts)])
+            fine = np.concatenate([fine[keep], np.full(len(pts), view.grain)])
+        self.cloud, self.link, self.fine = cloud.astype(np.float32), link.astype(np.int16), fine.astype(np.float32)
+        # Close to a joint's axis a point barely moves when the joint does, and whether the
+        # joint carries it is a guess. Further out there is no doubt: remember which is which.
+        self.firm = np.zeros(len(cloud), bool)
+        for j in skeleton.joints:
+            mine = link == j.motor
+            if j.seen and mine.any():
+                self.firm[mine] = np.linalg.norm(apply(j.T, cloud[mine]) - cloud[mine], axis=1) > 3 * j.eyes.near
+        self._sort()
+
+    def _sort(self):
+        depth = lambda j: 0 if self.parent[j] < 0 else 1 + depth(self.parent[j])
+        self._order = sorted(np.flatnonzero(self.known), key=depth)  # parents before what rides on them
+
+    def save(self, path):
+        np.savez_compressed(path, **{k: getattr(self, k) for k in _KEPT})
+
+    @classmethod
+    def load(cls, path):
+        self, data = cls.__new__(cls), np.load(path)
+        for k in _KEPT:
+            setattr(self, k, data[k])
+        self.grain = float(self.grain)
+        self._sort()
+        return self
+
+    def chain(self, link: int) -> list:
+        """The motors between the base and a link, base first."""
+        out = []
+        while link >= 0:
+            out.append(int(link))
+            link = self.parent[link]
+        return out[::-1]
+
+    def rides(self, link: int) -> list:
+        """A link and everything that rides on it."""
+        return [int(j) for j in self._order if link in self.chain(j)]
+
+    def _motion(self, j, amount):
+        return turn(self.axis[j], self.point[j], amount) if self.hinge[j] else slide(self.axis[j], amount)
+
+    def frames(self, ticks) -> dict:
+        """How each link has moved from the start pose, for these motor positions."""
+        amount, out = (np.asarray(ticks, float) - self.home) * self.per_tick, {-1: np.eye(4)}
+        for j in self._order:
+            out[int(j)] = out[int(self.parent[j])] @ self._motion(j, amount[j])
+        return out
+
+    def where(self, link: int, points, ticks) -> np.ndarray:
+        """Where points that ride on a link are now. Points are given as they lay in the start pose."""
+        return apply(self.frames(ticks)[int(link)], np.asarray(points, float))
+
+    def shape(self, ticks, pick=None) -> np.ndarray:
+        """The surface of the robot with the motors here. pick takes some of the points only."""
+        pick = np.arange(len(self.cloud)) if pick is None else pick
+        frames, out = self.frames(ticks), np.empty((len(pick), 3))
+        for link in np.unique(self.link[pick]):
+            mine = self.link[pick] == link
+            out[mine] = apply(frames[int(link)], self.cloud[pick][mine].astype(float))
+        return out
+
+    def gaps(self, link: int, start, count=3000):
+        """How close a limb would come to the rest of the robot on its way somewhere.
+
+        Returns a function: give it motor positions and it says how small the
+        gap gets, in metres, between parts that move against each other when
+        the joints up to this link turn. Parts that lie against each other
+        already, as neighbours across a joint do, are not counted.
+        """
+        chain = set(self.chain(link))
+        pick = np.arange(len(self.cloud))
+        if len(pick) > count:
+            pick = np.random.default_rng(0).choice(pick, count, replace=False)
+        # two points can only run into each other if some joint of the chain moves one and not the other
+        rides = {int(j): len(chain & set(self.chain(j))) for j in self._order} | {-1: 0}
+        level = np.array([rides[int(k)] for k in self.link[pick]])
+
+        def apart(pts):
+            dist, idx = cKDTree(pts).query(pts, k=min(16, len(pts)))
+            dist[level[idx] == level[:, None]] = np.inf
+            return dist.min(1)
+
+        loose = apart(self.shape(start, pick)) > 6 * self.grain
+        return lambda ticks: float(apart(self.shape(ticks, pick))[loose].min()) if loose.any() else np.inf
+
+    def tips(self) -> list:
+        """The far end of every limb: (link, point) for each joint nothing else rides on.
+
+        Where two parts meet, a point within a camera's noise of both could
+        belong to either. The end of a limb is picked away from such seams,
+        among points whose neighbours all ride on the same joint.
+        """
+        base = self.cloud[self.link < 0]
+        middle = np.median(base if len(base) else self.cloud, 0)
+        everything, out = cKDTree(self.cloud), []
+        for j in self._order:
+            if (self.parent == j).any():
+                continue
+            mine = self.link == j
+            mine = np.flatnonzero(mine & self.firm if (mine & self.firm).sum() >= 20 else mine)
+            pts = self.cloud[mine].astype(float)
+            if len(pts) < 20:
+                continue
+            around = everything.query_ball_point(pts, 3 * self.fine[mine])
+            alone = np.array([len(a) >= 8 and (self.link[a] == j).all() for a in around])
+            pts = pts[alone] if alone.any() else pts
+            out.append((int(j), pts[np.argmax(np.linalg.norm(pts - middle, axis=1))]))
+        return out
+
+    # the other way round: where do the motors have to be
+
+    def _tip(self, chain, amount, point):
+        """Position of a point at the end of a chain, and how it moves with each joint."""
+        T, cols = np.eye(4), []
+        for j, a in zip(chain, amount, strict=True):
+            cols.append((T[:3, :3] @ self.axis[j], apply(T, self.point[j])))
+            T = T @ self._motion(j, a)
+        x = apply(T, point)
+        J = np.array([np.cross(w, x - o) if self.hinge[j] else w for j, (w, o) in zip(chain, cols, strict=True)]).T
+        return x, J
+
+    def _descend(self, chain, point, target, amount, lo, hi):
+        """Damped least squares inside the joint limits."""
+        amount = amount.copy()
+        for _ in range(300):
+            x, J = self._tip(chain, amount, point)
+            miss = target - x
+            if np.linalg.norm(miss) < 1e-7:
+                break
+            pull = J.T @ miss
+            free = ~(((amount <= lo) & (pull < 0)) | ((amount >= hi) & (pull > 0)))  # a joint at its stop cannot help
+            if not free.any():
+                break
+            Jf = J[:, free]
+            A = Jf @ Jf.T
+            step = Jf.T @ np.linalg.solve(A + (1e-4 * np.trace(A) / 3 + 1e-14) * np.eye(3), miss)
+            step *= min(1.0, 0.5 / max(np.abs(step).max(), 1e-12))
+            if np.abs(step).max() < 1e-9:
+                break
+            amount[free] = np.clip(amount[free] + step, lo[free], hi[free])
+        return amount
+
+    def ways(self, link: int, point, target, start=None, tries=16, seed=0) -> list:
+        """Motor positions that put a point of a link on a target, best first.
+
+        Each entry is (ticks, miss): whole ticks for every motor, and how far
+        the model expects the point to end up from the target. Motors outside
+        the chain stay where start has them. Among the ways that get there,
+        the one that moves the joints least comes first.
+        """
+        start = self.home.copy() if start is None else np.asarray(start, float).copy()
+        chain = self.chain(link)
+        point, target = np.asarray(point, float), np.asarray(target, float)
+        unit = self.per_tick[chain]
+        lo, hi = np.ceil(self.lo[chain]) * unit, np.floor(self.hi[chain]) * unit
+        begin = np.clip((start[chain] - self.home[chain]) * unit, lo, hi)
+        rng, found = np.random.default_rng(seed), []
+        for k in range(tries):
+            amount = self._descend(chain, point, target, begin if k == 0 else rng.uniform(lo, hi), lo, hi)
+            ticks = np.clip(np.round(amount / unit), np.ceil(self.lo[chain]), np.floor(self.hi[chain]))
+            ticks, miss = self._whole(chain, point, target, ticks)
+            travel = float((np.abs(ticks * unit - begin) / np.maximum(hi - lo, 1e-9)).sum())
+            if not any(np.abs((ticks - other) * unit).max() < 0.05 for other, _, _ in found):
+                found.append((ticks, miss, travel))
+        close = 1.5 * min(miss for _, miss, _ in found) + 1e-5
+        found.sort(key=lambda f: (f[1] > close, f[2] if f[1] <= close else f[1]))
+        out = []
+        for ticks, miss, _ in found:
+            full = start.copy()
+            full[chain] = self.home[chain] + ticks
+            out.append((full, miss))
+        return out
+
+    def _whole(self, chain, point, target, ticks):
+        """Motors take whole ticks. Nudge each one a tick either way while that brings the point closer."""
+        unit = self.per_tick[chain]
+        lo, hi = np.ceil(self.lo[chain]), np.floor(self.hi[chain])
+        miss = lambda t: float(np.linalg.norm(self._tip(chain, t * unit, point)[0] - target))
+        best = miss(ticks)
+        for _ in range(4):
+            better = False
+            for i in range(len(chain)):
+                for d in (-1, 1):
+                    trial = ticks.copy()
+                    trial[i] = np.clip(trial[i] + d, lo[i], hi[i])
+                    m = miss(trial)
+                    if m < best - 1e-9:
+                        ticks, best, better = trial, m, True
+            if not better:
+                break
+        return ticks, best
+
+    def solve(self, link: int, point, target, start=None):
+        """The best of ways(): motor ticks, and the miss the model expects."""
+        return self.ways(link, point, target, start)[0]
