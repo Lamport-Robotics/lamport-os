@@ -5,6 +5,10 @@ motor reports in its own made up ticks (scale, sign and zero are random), so
 nothing in the numbers hints at the chain. The cameras are a ring of depth
 sensors done with ray casts, with noise.
 
+There are two kinds of camera. The plain one gets as close as it likes, always
+fills its picture with what it is asked to look at, and is off by a thousandth
+of the distance. STEREO is what a depth camera you can buy does, see below.
+
 Servos are ideal: they go where they are told unless a joint limit or another
 part of the robot is in the way, and then they stop there. No sag, no backlash.
 """
@@ -13,21 +17,29 @@ import numpy as np
 
 HINGE, SLIDE = int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)
 
+# A stereo depth camera carried from place to place. These are assumptions, set to
+# what the common small ones are sold as, not measurements of any one of them:
+STEREO = dict(
+    nearest=0.25,  # metres: closer than this it gives nothing, so small parts fill only part of the picture
+    pitch=np.radians(60) / 640,  # one pixel: a 60 degree view, 640 across
+    noise=0.0025,  # depth error at one metre, in metres. It grows with the square of the distance
+    scale=0.002,  # each placement reads all its depths long or short by about this share
+    shift=0.001,  # metres: how well it is known where the camera stood
+    tilt=np.radians(0.1),  # and which way it pointed
+)
+
 
 class SimBody:
-    def __init__(self, model, seed=0, cameras=20, pixels=256, noise=0.001, key="home"):
-        if isinstance(model, mujoco.MjModel):
-            self._m = model
-        elif str(model).lstrip().startswith("<"):
-            self._m = mujoco.MjModel.from_xml_string(model)
-        else:
-            self._m = mujoco.MjModel.from_xml_path(str(model))
+    def __init__(self, model, seed=0, cameras=20, pixels=256, noise=0.001, key="home", things=0, camera=None):
+        self._m = _load(model, things, key)
         m, self._d = self._m, mujoco.MjData(self._m)
         d, rng = self._d, np.random.default_rng(seed)
         self._rng = rng
         k = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, key)
         if k >= 0:
             mujoco.mj_resetDataKeyframe(m, d, k)
+        elif things:
+            d.qpos[:] = _start(model, key)
         mujoco.mj_forward(m, d)
 
         jnt = [j for j in range(m.njnt) if m.jnt_type[j] in (HINGE, SLIDE)]
@@ -44,15 +56,16 @@ class SimBody:
         self._lo = np.where(lim, m.jnt_range[self._jnt, 0], self._home - free)
         self._hi = np.where(lim, m.jnt_range[self._jnt, 1], self._home + free)
         self._touching = self._contacts()
+        self.knocks = {"own": 0, "things": 0}  # bench only: how often a servo was stopped, and by what
 
         # what the cameras can see: the visual geoms if the model separates them
         vis = (m.geom_contype == 0) & (m.geom_conaffinity == 0)
         groups = set(m.geom_group[vis]) if vis.any() and not vis.all() else set(m.geom_group)
         self._groups = np.array([g in groups for g in range(6)], np.uint8)
-        lo = (d.geom_xpos - m.geom_rbound[:, None]).min(0)
-        hi = (d.geom_xpos + m.geom_rbound[:, None]).max(0)
-        self._whole = (lo + hi) / 2, np.linalg.norm(hi - lo) / 2
+        self._whole = _ball(m, d)
+        self.things = int(m.nmocap)  # loose things parked out of sight until a bench puts them somewhere
         self._cameras, self._pixels, self._noise = cameras, pixels, noise
+        self._camera = camera  # None for the plain one, or a dict like STEREO
 
     @property
     def motors(self) -> int:
@@ -75,24 +88,35 @@ class SimBody:
                 before = d.qpos[adr]
                 d.qpos[adr] = start + (goal[i] - start) * s / steps
                 mujoco.mj_forward(m, d)
-                if self._contacts() - self._touching:
+                new = self._contacts() - self._touching
+                if new:
+                    loose = any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair)
+                    self.knocks["things" if loose else "own"] += 1
                     d.qpos[adr] = before
                     break
         mujoco.mj_forward(m, d)
 
     def see(self, centre=None, radius=None) -> np.ndarray:
-        m, d, out = self._m, self._d, []
+        m, d, out, cam = self._m, self._d, [], self._camera or {}
         if centre is None:
-            rig = _rig(*self._whole, 1.5, self._cameras, self._pixels)
+            rig = _rig(*self._whole, 1.5, self._cameras, self._pixels, cam)
         else:
-            rig = _rig(np.asarray(centre, float), radius, 1.1, self._cameras, self._pixels)
+            rig = _rig(np.asarray(centre, float), radius, 1.1, self._cameras, self._pixels, cam)
         for origin, vec in rig:
             n = len(vec)
             geom, dist = np.zeros(n, np.int32), np.zeros(n)
             mujoco.mj_multiRay(m, d, origin, vec.ravel(), self._groups, 1, -1, geom, dist, None, n, 1e3)
-            hit = dist > 0
-            far = dist[hit] * (1 + self._noise * self._rng.standard_normal(hit.sum()))
-            out.append(origin + vec[hit] * far[:, None])
+            hit = dist > cam.get("nearest", 0)
+            if not cam:
+                far = dist[hit] * (1 + self._noise * self._rng.standard_normal(hit.sum()))
+                out.append(origin + vec[hit] * far[:, None])
+                continue
+            far = dist[hit] + cam["noise"] * dist[hit] ** 2 * self._rng.standard_normal(hit.sum())
+            far *= 1 + cam["scale"] * self._rng.standard_normal()
+            # the picture is put into the common frame from where the camera is thought to be, which is a little off
+            lean = cam["tilt"] * self._rng.standard_normal(3)
+            seen = vec[hit] * far[:, None]
+            out.append(origin + cam["shift"] * self._rng.standard_normal(3) + seen + np.cross(lean, seen))
         out = np.concatenate(out)
         if centre is not None:
             out = out[np.linalg.norm(out - centre, axis=1) <= radius]
@@ -107,8 +131,32 @@ class SimBody:
         self._d.qpos[self._adr] = self._home
         mujoco.mj_forward(self._m, self._d)
 
-    def follow(self, points):
-        """Scoring only. Glue points to the parts they sit on now; the result says where they are later."""
+    def scatter(self, places) -> None:
+        """Bench only. Put the loose things down: a position for each, or None to park it out of sight.
+
+        Seven numbers instead of three also turn it: position, then a quaternion.
+        """
+        for i in range(self.things):
+            at = places[i] if i < len(places) and places[i] is not None else [1e3 * (i + 1), 0, 0]
+            self._d.mocap_pos[i] = at[:3]
+            if len(at) == 7:
+                self._d.mocap_quat[i] = np.asarray(at[3:]) / np.linalg.norm(at[3:])
+        mujoco.mj_forward(self._m, self._d)
+
+    def touching(self) -> bool:
+        """Bench only. Is anything in contact that was not when the robot was switched on?"""
+        return bool(self._contacts() - self._touching)
+
+    def put(self, ticks) -> None:
+        """Scoring only. Set the joints by hand, anywhere, between two ticks as well."""
+        self._d.qpos[self._adr] = self._home + (np.asarray(ticks, float) - self._zero) / self._per
+        mujoco.mj_forward(self._m, self._d)
+
+    def follow(self, points, turns=False):
+        """Scoring only. Glue points to the parts they sit on now; the result says where they are later.
+
+        With turns it also says how each of those parts has turned since.
+        """
         m, d = self._m, self._d
         off = 0.01 * self._whole[1]
         ways = np.array([v for v in np.ndindex(3, 3, 3) if v != (1, 1, 1)], float) - 1
@@ -123,7 +171,11 @@ class SimBody:
             part.append(body)
             local.append(d.xmat[body].reshape(3, 3).T @ (p - d.xpos[body]))
         part, local = np.array(part), np.array(local)
-        return lambda: d.xpos[part] + np.einsum("nij,nj->ni", d.xmat[part].reshape(-1, 3, 3), local)
+        then = d.xmat[part].reshape(-1, 3, 3).copy()
+        where = lambda: d.xpos[part] + np.einsum("nij,nj->ni", d.xmat[part].reshape(-1, 3, 3), local)
+        if not turns:
+            return where
+        return lambda: (where(), d.xmat[part].reshape(-1, 3, 3) @ then.transpose(0, 2, 1))
 
     def truth(self) -> dict:
         """The answer sheet, for scoring only. Discovery never calls this."""
@@ -159,9 +211,70 @@ class SimBody:
         return out
 
 
-def _rig(centre, radius, wide, cameras, pixels):
-    """Depth cameras spread over a sphere around a ball, all looking in."""
-    reach, half = 3.0 * radius, wide * radius
+def _start(model, key):
+    """Joint positions of the start pose, read from the model as it was before anything was added to it."""
+    text = str(model).lstrip().startswith("<")
+    plain = mujoco.MjModel.from_xml_string(model) if text else mujoco.MjModel.from_xml_path(str(model))
+    d = mujoco.MjData(plain)
+    k = mujoco.mj_name2id(plain, mujoco.mjtObj.mjOBJ_KEY, key)
+    if k >= 0:
+        mujoco.mj_resetDataKeyframe(plain, d, k)
+    return d.qpos.copy()
+
+
+def _ball(m, d):
+    """The smallest ball we bother to find around the robot itself: centre and radius."""
+    own = m.body_mocapid[m.geom_bodyid] < 0
+    lo = (d.geom_xpos[own] - m.geom_rbound[own, None]).min(0)
+    hi = (d.geom_xpos[own] + m.geom_rbound[own, None]).max(0)
+    return (lo + hi) / 2, np.linalg.norm(hi - lo) / 2
+
+
+def _load(model, things, key):
+    """The robot's model. With things, a few loose objects are added, parked far away until a bench places them."""
+    if isinstance(model, mujoco.MjModel):
+        return model
+    text = str(model).lstrip().startswith("<")
+    plain = mujoco.MjModel.from_xml_string(model) if text else mujoco.MjModel.from_xml_path(str(model))
+    if not things:
+        return plain
+    d = mujoco.MjData(plain)
+    k = mujoco.mj_name2id(plain, mujoco.mjtObj.mjOBJ_KEY, key)
+    if k >= 0:
+        mujoco.mj_resetDataKeyframe(plain, d, k)
+    mujoco.mj_forward(plain, d)
+    size = _ball(plain, d)[1]
+    # they have to show up in the cameras and stop a limb, whichever geoms the model uses for either
+    vis = (plain.geom_contype == 0) & (plain.geom_conaffinity == 0)
+    group = int(plain.geom_group[vis][0]) if vis.any() and not vis.all() else int(plain.geom_group[0])
+    bits = int(np.bitwise_or.reduce(plain.geom_contype | plain.geom_conaffinity)) or 1
+    spec = mujoco.MjSpec.from_string(model) if text else mujoco.MjSpec.from_file(str(model))
+    for key_ in list(spec.keys):
+        spec.delete(key_)  # a keyframe would have to place the things too; the start pose is set from the plain model instead
+    rng = np.random.default_rng(things)
+    for i in range(things):
+        body = spec.worldbody.add_body(name=f"thing{i}", mocap=True, pos=[1e3 * (i + 1), 0, 0])
+        kind = i % 3
+        if kind == 0:
+            shape = dict(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[size * rng.uniform(0.05, 0.09), 0, 0])
+        elif kind == 1:
+            shape = dict(type=mujoco.mjtGeom.mjGEOM_BOX, size=list(size * rng.uniform(0.04, 0.1, 3)))
+        else:
+            shape = dict(type=mujoco.mjtGeom.mjGEOM_CAPSULE, size=[size * 0.03, size * rng.uniform(0.3, 0.5), 0])
+        body.add_geom(group=group, contype=bits, conaffinity=bits, **shape)
+    return spec.compile()
+
+
+def _rig(centre, radius, wide, cameras, pixels, cam):
+    """Depth cameras spread over a sphere around a ball, all looking in.
+
+    The plain camera stands three radii off and spends all its pixels on the
+    ball. One with a nearest distance stays that far from the ball, and with
+    a fixed pixel size a small ball then gets few of them.
+    """
+    reach, half = max(3.0 * radius, cam.get("nearest", 0) + radius), wide * radius
+    if "pitch" in cam:
+        pixels = int(np.clip(np.ceil(2 * np.arctan(half / reach) / cam["pitch"]), 8, pixels))
     g = np.linspace(-1, 1, pixels) * half / reach
     gx, gy = np.meshgrid(g, g)
     for i in range(cameras):
