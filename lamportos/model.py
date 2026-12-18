@@ -181,7 +181,7 @@ class Model:
         x, J, R, W = self._tip(chain, amount, point)
         if turn is None:
             return target - x, J
-        return np.concatenate([target - x, arm * _rotvec(turn @ R.T)]), np.vstack([J, arm * W])
+        return np.concatenate([target - x, arm * lean(turn, R)]), np.vstack([J, arm * W])
 
     def _descend(self, chain, point, target, amount, lo, hi, turn=None, arm=0.0):
         """Damped least squares inside the joint limits."""
@@ -213,6 +213,9 @@ class Model:
 
         turn, if given, is how the part should be turned compared with the
         start pose, as a rotation matrix in the frame the cameras report in.
+        A pair of directions instead asks for less: the first, which the part
+        had in the start pose, is to point along the second, and how the part
+        is turned about it is left open.
         Each entry is (ticks, miss): whole ticks for every motor, and how far
         the model expects the part to end up from where it was asked to be.
         Motors outside the chain stay where start has them. Among the ways
@@ -221,7 +224,9 @@ class Model:
         start = self.home.copy() if start is None else np.asarray(start, float).copy()
         chain = self.chain(link)
         point, target = np.asarray(point, float), np.asarray(target, float)
-        aim = (target, None, 0.0) if turn is None else (target, np.asarray(turn, float), self.arm(link, point))
+        if turn is not None:
+            turn = tuple(np.asarray(t, float) for t in turn) if isinstance(turn, tuple) else np.asarray(turn, float)
+        aim = (target, None, 0.0) if turn is None else (target, turn, self.arm(link, point))
         unit = self.per_tick[chain]
         lo, hi = np.ceil(self.lo[chain]) * unit, np.floor(self.hi[chain]) * unit
         begin = np.clip((start[chain] - self.home[chain]) * unit, lo, hi)
@@ -264,6 +269,21 @@ class Model:
     def solve(self, link: int, point, target, start=None, turn=None):
         """The best of ways(): motor ticks, and the miss the model expects."""
         return self.ways(link, point, target, start, turn=turn)[0]
+
+
+def lean(turn, R: np.ndarray) -> np.ndarray:
+    """How far a part turned by R is from the way it was asked to be, as one rotation vector."""
+    if not isinstance(turn, tuple):
+        return _rotvec(turn @ R.T)
+    have, want = R @ turn[0], turn[1]
+    w = np.cross(have, want)
+    size = np.linalg.norm(w)
+    if size < 1e-9:  # along it already, or dead against it: then any turn across it will do
+        if have @ want > 0:
+            return np.zeros(3)
+        w = np.cross(have, np.eye(3)[int(np.argmin(np.abs(have)))])
+        return w / np.linalg.norm(w) * np.pi
+    return w / size * np.arctan2(size, have @ want)
 
 
 def _rotvec(R: np.ndarray) -> np.ndarray:

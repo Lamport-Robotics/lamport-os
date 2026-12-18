@@ -15,6 +15,7 @@ from .body import Body
 from .geometry import align, apply
 from .geometry import turn as spin
 from .model import Model, _rotvec
+from .model import lean as off_by
 from .plan import AIR, Room
 
 TRIES = 6  # ways to try around what stops the limb before giving up
@@ -33,18 +34,21 @@ class Reach:
     things: int = 0  # points the cameras saw around the way that were not the robot
 
 
-def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2, each=None) -> Reach:
+def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2, each=None, skip=0.0) -> Reach:
     """Bring a point that rides on a link to a target.
 
     point is given as it lay in the start pose, target in the frame the
     cameras report in. turn, if given, is how the part should end up turned
-    compared with the start pose, as a rotation matrix in that same frame.
+    compared with the start pose, as a rotation matrix in that same frame,
+    or a pair of directions: one the part had then, and where it should point.
     each, if given, hears "step" at every stop along a move, "blind" once
-    the first move is over and "look" after a correction.
+    the first move is over and "look" after a correction. skip is for a hand
+    with something in it: what is seen within that many metres of the point
+    is taken along, not gone around.
     """
     each = each or (lambda *_: None)
     target = np.asarray(target, float)
-    way, blocked, arrived, things = _get_there(body, model, link, point, target, turn, each)
+    way, blocked, arrived, things = _get_there(body, model, link, point, target, turn, each, skip)
     each("blind")
     out = Reach(body.read(), way[1], blocked=blocked, arrived=arrived, things=things)
     if not arrived:
@@ -63,7 +67,7 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
         felt = out.seen[-1]
         if turn is not None:
             now = fix[:3, :3] @ model.frames(got)[link][:3, :3]  # how the part is really turned
-            out.turned.append(float(np.arccos(np.clip((np.trace(turn @ now.T) - 1) / 2, -1, 1))))
+            out.turned.append(float(np.linalg.norm(off_by(turn, now))))
             felt += lever * out.turned[-1]
         if last is not None and felt > last[1]:
             go(body, model, last[0], each)  # by its own account the correction made things worse: take it back
@@ -77,7 +81,8 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
         if turn is not None:
             tilt = np.mean(lean, 0)
             size = np.linalg.norm(tilt)
-            aim = (spin(tilt / size, np.zeros(3), size)[:3, :3] if size > 1e-12 else np.eye(3)).T @ turn
+            back = (spin(tilt / size, np.zeros(3), size)[:3, :3] if size > 1e-12 else np.eye(3)).T
+            aim = (turn[0], back @ turn[1]) if isinstance(turn, tuple) else back @ turn
         # the model is off by the same amount a few ticks away, so aim it that much the other way
         ticks, _ = model.ways(link, point, target - np.mean(off, 0), got, tries=1, turn=aim)[0]
         if np.array_equal(ticks, got):
@@ -89,7 +94,7 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
     return out
 
 
-def _get_there(body: Body, model: Model, link: int, point, target, turn, each):
+def _get_there(body: Body, model: Model, link: int, point, target, turn, each, skip=0.0):
     """The first move: a way that puts the point on the target and that the limb can actually take.
 
     Returns the way, how often the limb was stopped, whether it arrived, and how much was seen in the way.
@@ -98,6 +103,8 @@ def _get_there(body: Body, model: Model, link: int, point, target, turn, each):
     ways = _ways(model, link, point, target, start, turn)
     # look at where the limb is about to move: whatever is there and is not the robot has to be gone around
     things = look_out(body, model, link, start, [w[0] for w in ways])
+    if skip and len(things):
+        things = things[np.linalg.norm(things - model.where(link, point, start), axis=1) > skip]
     if not len(things):
         return (*_push(body, model, link, point, target, turn, each), True, 0)
     room = Room(model, link, start, things)
