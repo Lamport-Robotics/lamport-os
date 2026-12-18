@@ -155,21 +155,34 @@ class Model:
     # the other way round: where do the motors have to be
 
     def _tip(self, chain, amount, point):
-        """Position of a point at the end of a chain, and how it moves with each joint."""
+        """A point at the end of a chain: where it is, how the part is turned, and how both change with each joint."""
         T, cols = np.eye(4), []
         for j, a in zip(chain, amount, strict=True):
             cols.append((T[:3, :3] @ self.axis[j], apply(T, self.point[j])))
             T = T @ self._motion(j, a)
         x = apply(T, point)
         J = np.array([np.cross(w, x - o) if self.hinge[j] else w for j, (w, o) in zip(chain, cols, strict=True)]).T
-        return x, J
+        W = np.array([w if self.hinge[j] else np.zeros(3) for j, (w, _) in zip(chain, cols, strict=True)]).T
+        return x, J, T[:3, :3], W
 
-    def _descend(self, chain, point, target, amount, lo, hi):
+    def _miss(self, chain, amount, point, target, turn, arm):
+        """What is left to go, as one vector, and how it changes with each joint.
+
+        The first three numbers are the point's distance from the target. If
+        a turn is asked for, three more say how far the part is from being
+        turned that way, counted as the distance it leaves the rim of the
+        part out of place, so both are in metres.
+        """
+        x, J, R, W = self._tip(chain, amount, point)
+        if turn is None:
+            return target - x, J
+        return np.concatenate([target - x, arm * _rotvec(turn @ R.T)]), np.vstack([J, arm * W])
+
+    def _descend(self, chain, point, target, amount, lo, hi, turn=None, arm=0.0):
         """Damped least squares inside the joint limits."""
         amount = amount.copy()
         for _ in range(300):
-            x, J = self._tip(chain, amount, point)
-            miss = target - x
+            miss, J = self._miss(chain, amount, point, target, turn, arm)
             if np.linalg.norm(miss) < 1e-7:
                 break
             pull = J.T @ miss
@@ -178,32 +191,40 @@ class Model:
                 break
             Jf = J[:, free]
             A = Jf @ Jf.T
-            step = Jf.T @ np.linalg.solve(A + (1e-4 * np.trace(A) / 3 + 1e-14) * np.eye(3), miss)
+            step = Jf.T @ np.linalg.solve(A + (1e-4 * np.trace(A) / len(A) + 1e-14) * np.eye(len(A)), miss)
             step *= min(1.0, 0.5 / max(np.abs(step).max(), 1e-12))
             if np.abs(step).max() < 1e-9:
                 break
             amount[free] = np.clip(amount[free] + step, lo[free], hi[free])
         return amount
 
-    def ways(self, link: int, point, target, start=None, tries=16, seed=0) -> list:
+    def arm(self, link: int, point) -> float:
+        """How far the rest of a part is from a point on it: what a turn of the part is worth in metres."""
+        mine = self.cloud[self.link == link].astype(float)
+        return float(np.median(np.linalg.norm(mine - point, axis=1))) if len(mine) else 0.0
+
+    def ways(self, link: int, point, target, start=None, tries=16, seed=0, turn=None) -> list:
         """Motor positions that put a point of a link on a target, best first.
 
+        turn, if given, is how the part should be turned compared with the
+        start pose, as a rotation matrix in the frame the cameras report in.
         Each entry is (ticks, miss): whole ticks for every motor, and how far
-        the model expects the point to end up from the target. Motors outside
-        the chain stay where start has them. Among the ways that get there,
-        the one that moves the joints least comes first.
+        the model expects the part to end up from where it was asked to be.
+        Motors outside the chain stay where start has them. Among the ways
+        that get there, the one that moves the joints least comes first.
         """
         start = self.home.copy() if start is None else np.asarray(start, float).copy()
         chain = self.chain(link)
         point, target = np.asarray(point, float), np.asarray(target, float)
+        aim = (target, None, 0.0) if turn is None else (target, np.asarray(turn, float), self.arm(link, point))
         unit = self.per_tick[chain]
         lo, hi = np.ceil(self.lo[chain]) * unit, np.floor(self.hi[chain]) * unit
         begin = np.clip((start[chain] - self.home[chain]) * unit, lo, hi)
         rng, found = np.random.default_rng(seed), []
         for k in range(tries):
-            amount = self._descend(chain, point, target, begin if k == 0 else rng.uniform(lo, hi), lo, hi)
+            amount = self._descend(chain, point, aim[0], begin if k == 0 else rng.uniform(lo, hi), lo, hi, *aim[1:])
             ticks = np.clip(np.round(amount / unit), np.ceil(self.lo[chain]), np.floor(self.hi[chain]))
-            ticks, miss = self._whole(chain, point, target, ticks)
+            ticks, miss = self._whole(chain, point, aim, ticks)
             travel = float((np.abs(ticks * unit - begin) / np.maximum(hi - lo, 1e-9)).sum())
             if not any(np.abs((ticks - other) * unit).max() < 0.05 for other, _, _ in found):
                 found.append((ticks, miss, travel))
@@ -216,11 +237,11 @@ class Model:
             out.append((full, miss))
         return out
 
-    def _whole(self, chain, point, target, ticks):
-        """Motors take whole ticks. Nudge each one a tick either way while that brings the point closer."""
+    def _whole(self, chain, point, aim, ticks):
+        """Motors take whole ticks. Nudge each one a tick either way while that brings the part closer."""
         unit = self.per_tick[chain]
         lo, hi = np.ceil(self.lo[chain]), np.floor(self.hi[chain])
-        miss = lambda t: float(np.linalg.norm(self._tip(chain, t * unit, point)[0] - target))
+        miss = lambda t: float(np.linalg.norm(self._miss(chain, t * unit, point, *aim)[0]))
         best = miss(ticks)
         for _ in range(4):
             better = False
@@ -235,6 +256,21 @@ class Model:
                 break
         return ticks, best
 
-    def solve(self, link: int, point, target, start=None):
+    def solve(self, link: int, point, target, start=None, turn=None):
         """The best of ways(): motor ticks, and the miss the model expects."""
-        return self.ways(link, point, target, start)[0]
+        return self.ways(link, point, target, start, turn=turn)[0]
+
+
+def _rotvec(R: np.ndarray) -> np.ndarray:
+    """A rotation as one vector: its axis, scaled by the angle in radians."""
+    angle = np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))
+    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    if angle < 1e-9:
+        return w / 2
+    if np.pi - angle < 1e-6:  # half a turn: the axis is in the diagonal
+        axis = np.sqrt(np.maximum((np.diag(R) + 1) / 2, 0))
+        k = int(np.argmax(axis))
+        axis = np.sign(R[k] + R[:, k] + 1e-300) * axis
+        axis[k] = abs(axis[k])
+        return axis / np.linalg.norm(axis) * angle
+    return w / (2 * np.sin(angle)) * angle
