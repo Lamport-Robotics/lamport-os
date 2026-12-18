@@ -64,7 +64,7 @@ class SimBody:
 
     def command(self, ticks) -> None:
         m, d = self._m, self._d
-        goal = self._home + (np.asarray(ticks, float) - self._zero) / self._per
+        goal = self._home + (np.round(np.asarray(ticks, float)) - self._zero) / self._per  # a servo takes whole ticks
         goal = np.clip(goal, self._lo, self._hi)
         for i in np.flatnonzero(np.abs(goal - d.qpos[self._adr]) > 1e-9):
             # each servo runs to its target on its own and stops if something is in the way
@@ -101,6 +101,29 @@ class SimBody:
     def _contacts(self) -> set:
         d = self._d
         return {(c.geom1, c.geom2) for c in d.contact[: d.ncon] if c.dist < -1e-3}
+
+    def reset(self) -> None:
+        """Scoring only. Put every joint back where it started, the way a person would by hand."""
+        self._d.qpos[self._adr] = self._home
+        mujoco.mj_forward(self._m, self._d)
+
+    def follow(self, points):
+        """Scoring only. Glue points to the parts they sit on now; the result says where they are later."""
+        m, d = self._m, self._d
+        off = 0.01 * self._whole[1]
+        ways = np.array([v for v in np.ndindex(3, 3, 3) if v != (1, 1, 1)], float) - 1
+        ways /= np.linalg.norm(ways, axis=1, keepdims=True)
+        part, local, geom = [], [], np.zeros(1, np.int32)
+        for p in np.atleast_2d(points):
+            best, body = np.inf, 0
+            for w in ways:  # the surface right under the point is hit from just outside it
+                dist = mujoco.mj_ray(m, d, p + off * w, -w, self._groups, 1, -1, geom)
+                if dist >= 0 and abs(dist - off) < best:
+                    best, body = abs(dist - off), int(m.geom_bodyid[geom[0]])
+            part.append(body)
+            local.append(d.xmat[body].reshape(3, 3).T @ (p - d.xpos[body]))
+        part, local = np.array(part), np.array(local)
+        return lambda: d.xpos[part] + np.einsum("nij,nj->ni", d.xmat[part].reshape(-1, 3, 3), local)
 
     def truth(self) -> dict:
         """The answer sheet, for scoring only. Discovery never calls this."""
