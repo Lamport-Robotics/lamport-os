@@ -100,6 +100,7 @@ class _Eyes:
 
     def __init__(self, body: Body, focus=None, top=None):
         self.body, self.focus, self.top = body, focus, top or self
+        self.slack = float(getattr(body, "slack", 0))  # ticks a motor may stop short of where it was sent with nothing in its way
         if top is None:
             self.home, self.looks, self.pick = body.read(), 0, np.random.default_rng(0)
             self.caught = self.astray = 0  # times a part came back caught on another, and times it could not be freed
@@ -167,6 +168,7 @@ class _Counted:
         self.also = []  # for each such number, the motor behind it
         self.start = None  # where every motor was at the very beginning
         self.hide, self.joints = [], []  # parts to leave out of every look for now, and the skeleton so far, to know where they are
+        self.slack = float(getattr(body, "slack", 0))  # ticks a motor may stop short of where it was sent with nothing in its way
 
     @property
     def motors(self) -> int:
@@ -632,7 +634,7 @@ def _refine(eyes: _Eyes, motor: int, rough, slack):
     got = eyes.go({motor: rough["ticks"]})[motor]
     cloud = eyes.see()
     eyes.go({})
-    if len(cloud) < 50 or abs(got - rough["ticks"]) > 2:
+    if len(cloud) < 50 or abs(got - rough["ticks"]) > 2 + eyes.slack:
         return None, np.zeros((0, 3))
     fit, gone = _fit(eyes, cloud, cKDTree(cloud), rough["T"], 3 * eyes.near + 2 * slack)
     if fit:
@@ -781,9 +783,13 @@ def _grow(eyes: _Eyes, motor: int, sign: int):
     """Step further and further one way until the motion is easy to measure."""
     found, hint, step, looks, sure = None, np.zeros((0, 3)), 2.0, [], False
     plain = lambda f: (-1 if f["slides"] else round(screw(f["T"])[0] / 0.35), -int(f["moved"].sum()) // 1.2)  # a slide before a turn, a small turn before a big one, then what takes clearly more along
+    slack = eyes.slack
     for _ in range(20):
         got = eyes.go({motor: sign * step})[motor]
-        stuck = abs(got) < 0.9 * step
+        stuck = abs(got) < 0.9 * step - slack
+        if abs(got) < 1 and step <= 2 * slack:
+            step *= 2  # a real servo does not answer a step inside its own dead band: that is not an end stop
+            continue
         if abs(got) < 1 or (found and abs(got) <= abs(found["ticks"])):
             break
         cloud = eyes.see()
@@ -931,7 +937,7 @@ def _drags(eyes: _Eyes, a: Joint, b: Joint, shared=False):
     aside = {**a.pose, **b.pose}
     for sign in (np.sign(b.step), -np.sign(b.step)):
         got = eyes.go({**aside, a.motor: a.step, b.motor: sign * want})
-        if abs(got[a.motor] - a.step) > max(2, 0.05 * abs(a.step)) or got[b.motor] * sign < 0.9 * abs(b.step):
+        if abs(got[a.motor] - a.step) > max(2 + eyes.slack, 0.05 * abs(a.step)) or got[b.motor] * sign < 0.9 * abs(b.step) - eyes.slack:
             continue
         Tb = b.motion(got[b.motor])
         carried = a.T @ Tb @ inverse(a.T)

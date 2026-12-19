@@ -183,7 +183,7 @@ class Joined:
     def __init__(self, motors, eyes):
         self._motors, self.see = motors, eyes.see
         self.read, self.command = motors.read, motors.command
-        self.still = getattr(eyes, "still", False)
+        self.still, self.slack = getattr(eyes, "still", False), getattr(motors, "slack", 0)
 
     @property
     def motors(self) -> int:
@@ -195,7 +195,7 @@ class _One:
 
     def __init__(self, motors, look, ball):
         self._motors, self._look, self._ball = motors, look, ball
-        self.read, self.command = motors.read, motors.command
+        self.read, self.command, self.slack = motors.read, motors.command, getattr(motors, "slack", 0)
         self.table = None  # what the robot stands on, as this camera has it: a normal towards the robot, d, and how thick
 
     @property

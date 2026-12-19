@@ -23,6 +23,11 @@ class Body(Protocol):
 
         A motor that hits its end stop or another part of the robot stays
         where it got to, so read() afterwards tells the truth.
+
+        A real servo stops a tick or two short of where it is sent, and
+        does not answer a step smaller than that at all. A body may say how
+        many ticks with an attribute, slack. Learning then does not take a
+        small step that got no answer for an end stop.
         """
 
     def see(self, centre=None, radius=None) -> np.ndarray:

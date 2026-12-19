@@ -48,6 +48,8 @@ class _Lost(Exception):
 class _Bus:
     """What the two kinds of bus have in common. A kind adds how its packets are framed and where its registers are."""
 
+    slack = 2  # ticks a servo may stop short of where it was sent with nothing in its way. A guess: not measured on one yet
+
     def __init__(self, port, baud, ids=None, as_is=False, pause=0.03):
         self._ours = isinstance(port, str)
         self._port = _open(port, baud) if self._ours else port
@@ -358,6 +360,7 @@ class Several:
 
     def __init__(self, buses):
         self.buses = list(buses)
+        self.slack = max((getattr(bus, "slack", 0) for bus in self.buses), default=0)
 
     @property
     def motors(self) -> int:

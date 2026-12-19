@@ -278,6 +278,7 @@ def go(body: Body, model: Model, ticks, each=None, order=None, fine=0.1, halt=Fa
     pushed: the move ends where the first motor is held up.
     """
     body = model.wire(body)
+    near = 1 + float(getattr(body, "slack", 0))  # ticks: a real servo stops a little short of where it is sent, with nothing in its way
     ticks = np.asarray(ticks, float)[model.drive]  # a part that goes by another's motor is wherever that motor is sent
     for motors in [[m] for m in order] if order else [slice(None)]:
         start = body.read()
@@ -292,11 +293,11 @@ def go(body: Body, model: Model, ticks, each=None, order=None, fine=0.1, halt=Fa
             body.command(want)
             if each:
                 each("step")
-            if halt and np.abs(body.read() - want).max() > 1:
+            if halt and np.abs(body.read() - want).max() > near:
                 return False
-    if np.abs(body.read() - ticks).max() > 1:
+    if np.abs(body.read() - ticks).max() > near:
         body.command(ticks)
-    return bool(np.abs(body.read() - ticks).max() <= 1)
+    return bool(np.abs(body.read() - ticks).max() <= near)
 
 
 def find(body: Body, model: Model, link: int, ticks):
