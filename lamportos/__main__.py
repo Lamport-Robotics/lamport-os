@@ -3,6 +3,7 @@
     lamportos check  BODY                    is this body ready to be learned?
     lamportos learn  BODY -o robot.npz       find out what it is, from nothing
     lamportos show   robot.npz               what was found
+    lamportos export robot.npz folder/       the same as a URDF, for the tools that take one
     lamportos serve  robot.npz BODY          drive it over HTTP
     lamportos mcp    robot.npz BODY          drive it from a language model's app
 
@@ -57,6 +58,9 @@ def main(argv=None) -> int:
     p.add_argument("body")
     p.add_argument("-o", "--out", default="robot.npz")
     sub.add_parser("show").add_argument("robot")
+    p = sub.add_parser("export")
+    p.add_argument("robot")
+    p.add_argument("folder")
     for name in ("serve", "mcp"):
         p = sub.add_parser(name)
         p.add_argument("robot")
@@ -77,13 +81,15 @@ def main(argv=None) -> int:
         robot = Robot.learn(body, say=print)
         robot.save(a.out)
         print(show(robot))
-        clock = getattr(robot.model, "clock", None)
-        if clock is not None:
-            print(f"{clock['looks']} looks and {clock['moves']} moves: about {clock['minutes']:.0f} minutes of the robot's time at a servo's pace")
         print(f"worked out in {(time.time() - start) / 60:.1f} minutes of this computer's time, kept in {a.out}")
         return 0
     if a.what == "show":
         print(show(Robot(None, Model.load(a.robot))))
+        return 0
+    if a.what == "export":
+        from .export import export
+
+        print(export(Model.load(a.robot), a.folder))
         return 0
     robot = Robot(connect(a.body), Model.load(a.robot))
     if a.what == "serve":
