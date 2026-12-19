@@ -133,7 +133,8 @@ class SimBody:
         """For a bench that has to set a fair task: could the robot be in this pose at all? Nothing is moved."""
         d, q = self._d, self._d.qpos.copy()
         goal = self._home + (np.round(np.asarray(ticks, float)) - self._zero) / self._per
-        ok = bool(np.all(goal >= self._lo - 1e-9) and np.all(goal <= self._hi + 1e-9)) and self._put(self._adr, goal) is None
+        held = np.clip(goal, self._lo, self._hi)
+        ok = bool(np.abs((held - goal) * self._per).max() <= 2) and self._put(self._adr, held) is None  # a tick or two past a stop is at the stop
         d.qpos[:] = q
         mujoco.mj_forward(self._m, d)
         return ok
