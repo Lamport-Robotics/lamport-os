@@ -319,8 +319,13 @@ def find(body: Body, model: Model, link: int, ticks):
     if len(cloud) < 100:
         return None
     tree = cKDTree(cloud)
-    fix, _ = align(thought, cloud, tree, np.eye(4), max(6 * grain, 0.2 * radius))
-    fix, _ = align(thought, cloud, tree, fix, 3 * grain)
+    if getattr(body, "still", False):
+        # Cameras that stand still show a part no better than they did while it was learned. So a
+        # look may nudge the model's idea of where the part is, and not carry it off somewhere else.
+        fix, _ = align(thought, cloud, tree, np.eye(4), 3 * grain)
+    else:
+        fix, _ = align(thought, cloud, tree, np.eye(4), max(6 * grain, 0.2 * radius))
+        fix, _ = align(thought, cloud, tree, fix, 3 * grain)
     # the part, moved over, has to explain what the cameras see there. Not all of it: some of what the model
     # files under a part belongs to its neighbour and stays behind. In 636 looks on 60 random bodies, 18 fits
     # landed between half and nine tenths of the part, and every one of them put the point within a millimetre.

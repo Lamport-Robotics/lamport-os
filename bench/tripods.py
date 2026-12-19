@@ -48,6 +48,8 @@ def stood(path, cameras=3, pixels=640, room=False, seed=3) -> SimBody:
 class Scored:
     """What the rig sees, given in the simulator's frame so that it can be scored there. A change of frame and nothing else."""
 
+    still = True
+
     def __init__(self, rig, first, eye):
         self._rig, self._in, self._out, self._long = rig, inverse(rig.at[first]), eye.truth, eye.long
 
@@ -66,7 +68,7 @@ class Through:
     """The simulated robot with the rig for eyes: everything but see() is the simulator's own."""
 
     def __init__(self, body, eyes):
-        self._body, self.see = body, eyes.see
+        self._body, self.see, self.still = body, eyes.see, eyes.still
 
     def __getattr__(self, name):
         return getattr(self._body, name)
