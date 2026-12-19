@@ -108,10 +108,10 @@ class Robot:
         """The box a limb's point stays in, give or take: two corners."""
         if not hasattr(limb, "_box"):
             m, rng = self.model, np.random.default_rng(0)
-            ticks = np.repeat(m.home[None], 300, 0)
-            ticks[:, limb.joints] += rng.uniform(np.ceil(m.lo[limb.joints]), np.floor(m.hi[limb.joints]), (300, len(limb.joints)))
+            ticks = np.repeat(m.home[None], 1000, 0)
+            ticks[:, limb.joints] += rng.uniform(np.ceil(m.lo[limb.joints]), np.floor(m.hi[limb.joints]), (1000, len(limb.joints)))
             at = np.array([m.where(limb.link, limb.point, t) for t in ticks])
-            limb._box = np.percentile(at, 2, 0), np.percentile(at, 98, 0)
+            limb._box = at.min(0), at.max(0)  # the furthest it got in a thousand poses: it gets a little past that, and not to every corner
         return limb._box
 
     # where it is
@@ -380,7 +380,8 @@ class Robot:
         m, cloud = self.model, self.body.see()
         if len(cloud) < 20:
             return []
-        away = cKDTree(m.shape(self.body.read())).query(cloud)[0]
+        own = cKDTree(m.shape(self.body.read()))
+        away = own.query(cloud)[0]
         far = away > 4 * m.grain
         other, away = cloud[far], away[far]
         if len(other) < 6:
@@ -398,13 +399,23 @@ class Robot:
             if len(pts) >= 12:
                 # With no gap between it and the robot it is in a hand, or leaning on the robot, or it is the robot:
                 # a side of it that faced away from every camera in the start pose is not in the model.
-                touches = bool(away[blob == k].min() < 5.5 * m.grain)
+                # A few points of the model are filed under the wrong part and turn up where the robot is not:
+                # it takes a patch of the robot's surface to touch, not one of those.
+                close = pts[away[blob == k] < 5.5 * m.grain]
+                touches = bool(len(close) and (own.query_ball_point(close, 5.5 * m.grain, return_length=True) >= 6).any())
                 high = pts[pts[:, 2] > pts[:, 2].max() - 3 * m.grain]  # with z up, the top of it: where a hand from above would go
                 peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, pts[:, 2].max()]
                 wide = float(np.ptp(high[:, :2], 0).max())
                 flat = bool(wide > 0.7 * np.ptp(pts[:, :2], 0).max())  # the top is about as wide as the whole of it: nothing smaller stands there
                 fits = [x.name for x in self.limbs if x.hand and wide < x.hand.width]  # the hands that open wide enough to close on that top
-                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(wide), top_flat=flat, fits=fits, touches_robot=touches, points=len(pts)))
+                tall = None
+                if not flat:  # how far the narrow part stands up from what it stands on: going down, where it gets wider
+                    for z in np.arange(peak[2] - 2 * m.grain, pts[:, 2].min(), -m.grain):
+                        level = pts[np.abs(pts[:, 2] - z) < m.grain]
+                        if len(level) >= 6 and np.ptp(level[:, :2], 0).max() > 1.5 * wide + 2 * m.grain:
+                            tall = float(peak[2] - z + m.grain)  # the slice reaches a grain further down than its middle
+                            break
+                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(wide), top_flat=flat, **({} if tall is None else {"top_tall": _round(tall)}), fits=fits, touches_robot=touches, points=len(pts)))
         return sorted(out, key=lambda t: (t["touches_robot"], -t["points"]))  # what stands free first
 
 

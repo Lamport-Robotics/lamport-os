@@ -179,3 +179,21 @@ def test_a_body_can_be_checked(learned):
             return body.see(*a) * 1e3
 
     assert any(not ok and "metres" in line for ok, line in check(Millimetres()))
+
+
+def test_a_look_says_what_stands_where(robot):
+    from arm import ARM
+
+    from lamportos.sim import SimBody
+
+    # a shelf out past the arm with a can standing on it, and a second shelf with nothing on it
+    reach = float(np.ptp(robot.model.cloud, 0).max())
+    body = SimBody(ARM, seed=3, cameras=14, pixels=160, things=[dict(box=[0.05, 0.05, 0.005]), dict(can=[0.012, 0.02]), dict(box=[0.05, 0.05, 0.005])])
+    body.scatter([[reach, 0.2, 0.1], [reach, 0.2, 0.125], [reach, -0.2, 0.1]])
+    seen = Robot(body, robot.model).look()
+    assert len(seen) == 2 and not any(t["touches_robot"] for t in seen)
+    stack, bare = sorted(seen, key=lambda t: t["top_flat"])
+    assert not stack["top_flat"] and bare["top_flat"] and "top_tall" not in bare
+    assert abs(stack["top_tall"] - 0.04) < 0.012  # the can is 40 mm tall
+    assert abs(stack["top"][2] - 0.145) < 0.006 and abs(stack["top_wide"] - 0.024) < 0.012
+    assert stack["fits"] == ["hand0"] and bare["fits"] == []  # the shelf is wider than the hand opens
