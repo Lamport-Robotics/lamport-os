@@ -35,8 +35,9 @@ def test_it_gets_there_without_looking(misses):
 
 
 def test_a_look_brings_it_closer(misses):
-    assert np.median([miss[1] for miss, _ in misses]) < 0.0006
-    assert max(miss[1] for miss, _ in misses) < 0.0015
+    # the last note is where it ended up. A reach that was there after one move does not make another
+    assert np.median([miss[-1] for miss, _ in misses]) < 0.0006
+    assert max(miss[-1] for miss, _ in misses) < 0.0015
 
 
 def test_it_can_tell_how_far_off_it_was(misses):

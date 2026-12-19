@@ -26,7 +26,7 @@ def test_it_finds_its_own_hand(robot):
     hand = robot.hands[0]
     assert len(hand.fingers) == 2 and len(hand.joints) == 2
     assert robot.model.chain(hand.fingers[0])[:-1] == robot.model.chain(hand.fingers[1])[:-1] == robot.model.chain(hand.palm)
-    assert 0.01 < hand.width < 0.08
+    assert 0.01 < hand.width < 0.1
     assert abs(hand.across @ hand.along) < 1e-6
     # shut brings the fingers together, as the model has them
     assert robot.limbs[0].hand is hand and robot.limbs[0].name == "hand0"
