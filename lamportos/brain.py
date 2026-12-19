@@ -28,7 +28,7 @@ TOOLS = [
     ),
     dict(
         name="look",
-        description="What the cameras see that is not the robot: one entry per thing, biggest first, with its centre, its size, the middle of its top (z is up) and how wide it is there. Things that touch are seen as one: with top_flat false, something narrower stands on it, and top is the top of that. fits names the hands that open wide enough to take it by that top.",
+        description="What the cameras see that is not the robot: one entry per thing, what stands free first and the biggest first, with its centre, its size, the middle of its top (z is up) and how wide it is there. Things that touch are seen as one: with top_flat false, something narrower stands on it, and top is the top of that. fits names the hands that open wide enough to take it by that top. With touches_robot true there is no gap between it and the robot: it is in a hand, or it is a side of the robot the cameras had not seen before.",
         schema={},
     ),
     dict(
@@ -72,8 +72,8 @@ TOOLS = [
     ),
     dict(
         name="put",
-        description="Set down what a hand holds: goes over the place, comes down until something stops it, opens and lifts.",
-        schema={"limb": _LIMB, "at": {**_XYZ, "description": "Where the top of the thing should end up."}},
+        description="Set down what a hand holds: goes over the place, comes down until the thing touches, opens and lifts.",
+        schema={"limb": _LIMB, "at": {**_XYZ, "description": "Where to set it down: the top of what it should stand on, as look reports it."}},
         required=["limb", "at"],
     ),
     dict(

@@ -376,16 +376,18 @@ class Robot:
     # what is around it
 
     def look(self) -> list:
-        """What the cameras see that is not the robot, as separate things, the biggest first."""
+        """What the cameras see that is not the robot, as separate things: what stands free first, the biggest first."""
         m, cloud = self.model, self.body.see()
         if len(cloud) < 20:
             return []
         away = cKDTree(m.shape(self.body.read())).query(cloud)[0]
-        other = cloud[away > 4 * m.grain]
+        far = away > 4 * m.grain
+        other, away = cloud[far], away[far]
         if len(other) < 6:
             return []
         tree = cKDTree(other)
-        other = other[tree.query_ball_point(other, 2 * m.grain, return_length=True) >= 6]  # a stray point is noise, not a thing
+        thick = tree.query_ball_point(other, 2 * m.grain, return_length=True) >= 6  # a stray point is noise, not a thing
+        other, away = other[thick], away[thick]
         if not len(other):
             return []
         tree = cKDTree(other)
@@ -394,13 +396,16 @@ class Robot:
         for k in range(count):
             pts = other[blob == k]
             if len(pts) >= 12:
+                # With no gap between it and the robot it is in a hand, or leaning on the robot, or it is the robot:
+                # a side of it that faced away from every camera in the start pose is not in the model.
+                touches = bool(away[blob == k].min() < 5.5 * m.grain)
                 high = pts[pts[:, 2] > pts[:, 2].max() - 3 * m.grain]  # with z up, the top of it: where a hand from above would go
                 peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, pts[:, 2].max()]
                 wide = float(np.ptp(high[:, :2], 0).max())
                 flat = bool(wide > 0.7 * np.ptp(pts[:, :2], 0).max())  # the top is about as wide as the whole of it: nothing smaller stands there
                 fits = [x.name for x in self.limbs if x.hand and wide < x.hand.width]  # the hands that open wide enough to close on that top
-                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(wide), top_flat=flat, fits=fits, points=len(pts)))
-        return sorted(out, key=lambda t: -t["points"])
+                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(wide), top_flat=flat, fits=fits, touches_robot=touches, points=len(pts)))
+        return sorted(out, key=lambda t: (t["touches_robot"], -t["points"]))  # what stands free first
 
 
 def _unit(v):
