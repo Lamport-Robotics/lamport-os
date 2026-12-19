@@ -7,7 +7,9 @@ Neither is told a joint name, because there are none.
 
 <p align="center"><img src="media/reach.gif" alt="Unitree G1 putting each foot and each hand on a point it is shown, as the depth cameras see it" width="560"></p>
 
-Everything here was measured in simulation. No real robot has run it yet. The simulated robots sit
+Every number here was measured in simulation unless it says otherwise. One real robot has been
+reached so far, and only its motors: [On a real robot](#on-a-real-robot) says how far that went.
+No real robot has been learned yet. The simulated robots sit
 behind the same four calls a real one has to offer, the motors come in a shuffled order, and each
 reports in ticks with its own scale, sign and zero, so nothing in the numbers gives the body away.
 What the simulation leaves out is [listed below](#what-is-not-solved).
@@ -75,18 +77,20 @@ two to stand around it, there is nothing to write:
 
 ```sh
 pip install -e ".[servos,realsense]"       # or oak, or iphone
-lamportos find                             # what answers on the serial ports, which cameras are plugged in
+lamportos find                             # what answers on the serial ports and on this network, which cameras are plugged in
 lamportos learn auto -o robot.npz          # all of it, taken for one robot
 ```
 
 Nobody measures where the cameras stand. The robot moves, each camera finds the lines its joints
 turn about, and those lines are the same lines whoever looks at them. That path has been run from
-end to end with a simulated robot behind the same bytes and the same pictures, and on no servo and
-no camera yet. [docs/your-robot.md](docs/your-robot.md) says what it does to your servos first.
+end to end with a simulated robot behind the same bytes and the same pictures, and on no serial
+bus and no camera yet. [docs/your-robot.md](docs/your-robot.md) says what it does to your servos first.
 
 If the servos sit behind a ROS 2 controller and the bus cannot be got at, `lamportos.bridged`
 reaches them through rosbridge, with nothing of ROS on your computer.
-`examples/behind_ros.py` is the dozen lines it takes.
+`examples/behind_ros.py` is the dozen lines it takes. `lamportos find` names such a robot too. It
+tries every address of your own network once on the port rosbridge listens on, and moves nothing.
+This is the one path that has met a real robot.
 
 Anything else is one class with four things in it. It does not inherit from anything.
 
@@ -609,6 +613,8 @@ first camera: where it really stands, and how long it really reads its depths.
   runs came out with five parts on five motors after that, and a test arm with two fingers on
   one motor still came out with both, 2 runs of 2. A real second part smaller than a tenth of
   the first would be missed.
+- The five joints of the G1 that are not found are the three of its left wrist and the roll of
+  each ankle.
 - Not tried through these cameras: picking something up, a hand, and anything in the way.
 - A humanoid is past what three of these cameras show from 1.9 m. 24 of the G1's 29 joints are
   found, where the camera that moves in finds all 29. The 24 are right. Its hands and feet land
@@ -618,9 +624,37 @@ first camera: where it really stands, and how long it really reads its depths.
 Seed 0 throughout, at commit `34c9969`, the one-camera rows at `968c9f6`. One run a row. The
 reaches are 20 for the test arm, 10 for the SO-101 and the Panda, and 40 for the G1.
 
+## On a real robot
+
+One robot so far, and only its motors. Pincer1 is our six-legged robot with a four-joint arm. Its
+servos sit behind a ROS 2 controller, and a laptop reached them over wifi through rosbridge. No
+depth camera has looked at it yet, so nothing has been learned: no skeleton, no reach, nothing
+picked up. What is below is at `92b241e`.
+
+- `lamportos find` found it on the network in 2 seconds and named the 23 servos that answer. The
+  controller's list names 24.
+- The controller's list of where the servos are repeats where they were last sent. A move of
+  half a second read as finished after 40 ms. Positions are now asked of the servo board, and
+  reading four servos twice over takes 141 to 171 ms.
+- Three of the arm's four joints were moved through `lamportos.bridged` and read back. The pan
+  joint, asked for 60 and 150 counts each way, went 57, 59, 146 and 151, in 1.2 to 3.1 seconds.
+  The elbow, asked for 20 each way, went 19 and 20. The shoulder stood at the top of its range
+  and went 20 down when asked. Nothing else moved by more than a count.
+- A servo does not answer a step of 2 counts, and asked for 8 it went 5. Learning began every
+  motor with a step of 2 and took no answer for an end stop, so through such servos it would
+  have found nothing. A body now says how far its motors may stop short, and learning starts
+  above that (`tests/test_slack.py`).
+- The fourth joint stood outside the range given for it, and a move of 20 counts dragged it
+  300 counts into that range. It was not stopped on the way. The driver now refuses to open on
+  a servo that is outside its range.
+
+Not done on it: learning its body through a camera, a reach, anything in a hand, and its legs.
+The pace of a move and how far behind counts as stopped have not been tuned on it.
+
 ## What is not solved
 
-No real robot has run any of it. That comes first, and everything below is on top of it.
+No real robot has been learned by it. One has had the joints of its arm moved through it, and
+[that is all so far](#on-a-real-robot). That comes first, and everything below is on top of it.
 
 What it gets wrong in simulation:
 
@@ -657,9 +691,10 @@ What the simulation leaves out, and a real robot will not:
 - The robot is held by its base. A legged robot has to hang, or stand on a frame.
 - A servo here checks for contact every 0.002 rad. A part can still slip past a thin edge one way
   and catch on it coming back.
-- The servo, controller and camera code has talked to stand-ins that answer with the right
-  bytes, messages and pictures. It has not talked to a servo, a controller or a camera. How fast
-  to step a servo behind a controller, and how far behind counts as stuck, are first guesses.
+- The serial bus and camera code has talked to stand-ins that answer with the right bytes and
+  pictures, and to no servo bus and no camera. The controller code has moved one real arm, and
+  what that changed is under [On a real robot](#on-a-real-robot). How fast to step a servo
+  behind a controller, and how far behind counts as stuck, are still first guesses.
 
 ## How it works
 
@@ -798,6 +833,8 @@ between: find who is there, read where they are, send them all somewhere in one 
 until nothing moves, and tell a motor that was held up to stay where it got to. Servos behind a
 ROS 2 controller are reached through rosbridge (`lamportos/bridged.py`). There is no torque to
 turn down there, so a move goes out in small steps and a servo that falls behind is stopped.
+Where a servo is, is asked of the board and not read off the controller's list: on the first
+real robot that list repeated where the servos had been sent.
 
 ## Run it yourself
 
