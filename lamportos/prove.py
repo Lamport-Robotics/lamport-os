@@ -12,7 +12,7 @@ still from then on.
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .discover import Joint, Skeleton, _Eyes, _probe
+from .discover import Joint, Skeleton, _Eyes, _probe, _verdict
 from .geometry import align, apply, inverse, screw
 
 ROUNDS = 4
@@ -106,7 +106,9 @@ def _strangers(joints: list, part: dict) -> dict:
     """For each joint, the joints that plainly do not carry it: moving them left its part where it was.
 
     Nothing can ride on a joint that does not move it, however well two
-    measurements happen to agree under it.
+    measurements happen to agree under it. Plainly is the word. A round part
+    turned about its own middle looks the same before and after, and that is
+    no proof it was not turned.
     """
     out = {}
     for j in joints:
@@ -115,8 +117,8 @@ def _strangers(joints: list, part: dict) -> dict:
         out[j.motor] = set()
         for p in joints:
             if p.motor in part and p.motor != j.motor and p.whole and not p.pose:
-                near = cKDTree(p.eyes.cloud[p.moved]).query(part[j.motor])[0] < 2 * p.eyes.near
-                if near.mean() < 0.3:
+                yes, no = (int(v.sum()) for v in _verdict(p, part[j.motor]))
+                if yes + no >= 12 and yes < 0.3 * (yes + no):
                     out[j.motor].add(p.motor)
     return out
 

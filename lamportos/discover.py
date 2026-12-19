@@ -20,6 +20,9 @@ from .geometry import align, apply, inverse, screw, slide, turn
 ENOUGH = 50  # a moving part this many grains across is measured well; smaller ones get a closer look
 MOST = 60000  # points kept from one look; more only costs time
 SURE = 1.5  # a part has to travel this many times the look-to-look scatter to count as measured
+# what a real robot is taken to need, for saying how long this would take on one
+TURN, SLIDE = 1.0, 0.05  # radians and metres a second: a careful pace for a body nobody knows yet
+SETTLE, LOOK = 0.3, 0.5  # seconds to come to rest after a move, and to take one look
 
 
 @dataclass
@@ -64,6 +67,7 @@ class Skeleton:
     grain: float  # typical gap between neighbouring points, metres
     looks: int = 0  # how many times the cameras were used
     home: np.ndarray = None  # raw motor ticks in the start pose
+    clock: dict = None  # what finding this out cost: looks, moves, and how long that is on a real robot
 
     def to_dict(self) -> dict:
         return {"joints": [j.to_dict() for j in self.joints], "grain": self.grain, "looks": self.looks}
@@ -139,6 +143,45 @@ class _Eyes:
         return _Eyes(self.body, (centre, radius), self.top)
 
 
+class _Counted:
+    """A body, with every look and every move it is asked for written down."""
+
+    def __init__(self, body: Body):
+        self.body, self.motors = body, body.motors
+        self.looks, self.moves, self._at, self._sent = 0, [], None, False
+
+    def read(self):
+        at = np.asarray(self.body.read(), float)
+        if self._sent and self._at is not None and np.any(at != self._at):
+            self.moves.append(np.abs(at - self._at).astype(np.float32))
+        self._at, self._sent = at, False
+        return at
+
+    def command(self, ticks) -> None:
+        if self._at is None:
+            self.read()
+        self.body.command(ticks)
+        self._sent = True
+
+    def see(self, *where):
+        self.looks += 1
+        return self.body.see(*where)
+
+    def clock(self, joints: list) -> dict:
+        """The cost so far, and how long it would take a real robot.
+
+        Nothing here has a clock, so the time is worked out: every move takes
+        as long as the joint with furthest to go needs at TURN or SLIDE, plus
+        SETTLE to come to rest, and every look takes LOOK.
+        """
+        rate = np.array([j.per_tick if j.seen else np.nan for j in joints])
+        slow = np.array([SLIDE if j.seen and j.kind == "slider" else TURN for j in joints])
+        rate[np.isnan(rate)] = np.nanmedian(rate) if np.isfinite(rate).any() else 0.0
+        took = sum(float((m * rate / slow).max()) for m in self.moves)
+        seconds = took + SETTLE * len(self.moves) + LOOK * self.looks
+        return dict(looks=self.looks, moves=len(self.moves), minutes=seconds / 60, turn=TURN, slide=SLIDE, settle=SETTLE, look=LOOK)
+
+
 def _grain(cloud, again) -> float:
     """How far apart two looks at the same still surface come out, metres.
 
@@ -153,6 +196,7 @@ def _grain(cloud, again) -> float:
 def discover(body: Body, say=None, prove=True) -> Skeleton:
     """Work the skeleton out. With prove, every joint is then tried in poses it was not measured in."""
     say = say or (lambda *_: None)
+    body = _Counted(body)
     eyes = _Eyes(body)
     joints = []
     for motor in range(body.motors):
@@ -178,7 +222,9 @@ def discover(body: Body, say=None, prove=True) -> Skeleton:
         try_out(eyes, joints, say)
     if eyes.caught:
         say(f"a part came back caught on another {eyes.caught} times, {eyes.astray} of them it could not be freed")
-    return Skeleton(joints, eyes.cloud, eyes.grain, eyes.looks, eyes.home)
+    clock = body.clock(joints)
+    say(f"{clock['looks']} looks and {clock['moves']} moves: about {clock['minutes']:.0f} minutes on a robot that turns {TURN:g} rad/s and takes {LOOK:g} s a look")
+    return Skeleton(joints, eyes.cloud, eyes.grain, eyes.looks, eyes.home, clock)
 
 
 def _cramped(j: Joint) -> bool:
@@ -271,7 +317,7 @@ def _probe(eyes: _Eyes, motor: int) -> Joint:
         j.axis = -j.axis
     j.seen, j.step, j.T, j.eyes = True, ticks, T, eyes
     j.moved, j.after = best["moved"], best["after"]
-    j.whole = not _cut(eyes, j.moved)
+    j.whole = not _cut(eyes, j.moved) and not _runs_on(eyes, j)
     return j
 
 
@@ -316,6 +362,34 @@ def _cut(eyes: _Eyes, moved) -> bool:
         return False
     out = np.linalg.norm(eyes.cloud[moved] - eyes.focus[0], axis=1) > 0.9 * eyes.focus[1]
     return bool(out.mean() > 0.02)
+
+
+def _runs_on(eyes: _Eyes, j: Joint) -> bool:
+    """Could what this joint carries go on out of the view without that showing?
+
+    A part that leaves the view is seen moving at the edge, except where it
+    leaves along the joint's own line: a round neck turning about its middle
+    looks still, and so does a rod sliding along itself. If the robot is there
+    where that line leaves the view, nothing can be said about what lies
+    beyond.
+    """
+    if not eyes.focus:
+        return False
+    centre, radius = eyes.focus
+    at = j.point if j.kind == "hinge" else np.median(eyes.cloud[j.moved], 0)
+    d = at - centre
+    b = d @ j.axis
+    inside = b * b - (d @ d - radius * radius)
+    if inside <= 0:
+        return False
+    out = eyes.cloud - centre
+    far = np.linalg.norm(out, axis=1)
+    rim = far > 0.85 * radius  # what is seen right at the edge of the view
+    for t in (-b + np.sqrt(inside), -b - np.sqrt(inside)):
+        way = (at + t * j.axis - centre) / radius
+        if (rim & (out @ way > 0.8 * far)).sum() >= 20:  # and on the side the line leaves by
+            return True
+    return False
 
 
 def _clump(pts, reach):
@@ -401,11 +475,15 @@ def _holds(eyes: _Eyes, motor: int, fit) -> bool:
     k = got / fit["ticks"]
     angle, axis, point, along = screw(fit["T"])
     half = slide(fit["T"][:3, 3], k) if fit["slides"] else turn(axis, point, angle * k)
-    pts = eyes.cloud[fit["moved"]]
-    pts = pts[np.linalg.norm(apply(half, pts) - pts, axis=1) > 2 * eyes.near]
+    pts, tree = eyes.cloud[fit["moved"]], cKDTree(cloud)
+    far = np.linalg.norm(apply(half, pts) - pts, axis=1) > 2 * eyes.near
+    if far.sum() < 20:
+        # A slim part turning about its own length carries nothing far at half the step. What
+        # shows is its edges and corners leaving their places, and those have to be explained.
+        far = tree.query(pts)[0] > eyes.near
+    pts = pts[far]
     if len(pts) < 20:
         return False
-    tree = cKDTree(cloud)
     fit["looks"] = fit.get("looks", []) + [(got, tree)]
     return bool((tree.query(apply(half, pts))[0] < eyes.near).mean() > 0.8)
 

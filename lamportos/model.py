@@ -6,6 +6,8 @@ somewhere. Everything is kept as discovery saw it in the start pose: the joint
 axes as they lay then, the surface as it looked then. Motor positions go in
 and come out in the robot's own raw ticks.
 """
+import json
+
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -29,6 +31,7 @@ class Model:
                 self.parent[j.motor] = -1 if j.parent is None else j.parent
         self.home = np.asarray(skeleton.home, float)
         self.grain = float(skeleton.grain)
+        self.clock = getattr(skeleton, "clock", None)  # what learning it cost
         cloud, link = skeleton.cloud, skeleton.links()  # link: the motor of the last joint carrying each point, -1 for the base
         fine = np.full(len(cloud), self.grain)  # how sharp the look was that each point comes from
         # Small parts were measured in a closer look. Wherever one was taken it replaces
@@ -63,7 +66,8 @@ class Model:
         self._order = sorted(np.flatnonzero(self.known), key=depth)  # parents before what rides on them
 
     def save(self, path):
-        np.savez_compressed(path, **{k: getattr(self, k) for k in _KEPT})
+        cost = {"clock": json.dumps(self.clock)} if self.clock else {}
+        np.savez_compressed(path, **{k: getattr(self, k) for k in _KEPT}, **cost)
 
     @classmethod
     def load(cls, path):
@@ -71,6 +75,7 @@ class Model:
         for k in _KEPT:
             setattr(self, k, data[k])
         self.grain = float(self.grain)
+        self.clock = json.loads(str(data["clock"])) if "clock" in data else None
         self._sort()
         return self
 
