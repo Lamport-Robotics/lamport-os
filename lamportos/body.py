@@ -31,6 +31,10 @@ class Body(Protocol):
         With a centre and radius the cameras move in: only what lies inside
         that ball comes back, at the rig's full resolution. This is how small
         parts like fingers get measured on a large robot.
+
+        A body whose cameras stand where they are and cannot do that may say
+        so with an attribute, still = True. Learning then asks more of a
+        second part on one motor before it believes in it.
         """
 
 

@@ -17,6 +17,8 @@ from .geometry import align, apply
 class Rig:
     """Some cameras, each with a look() that gives (n, 3) metres in its own frame."""
 
+    still = True  # they cannot move in or look from a new side, and learning is told so
+
     def __init__(self, cameras):
         self.cameras = list(cameras)
         self.at = [np.eye(4) for _ in self.cameras]  # each camera's frame in the frame of the first one that is used
@@ -181,6 +183,7 @@ class Joined:
     def __init__(self, motors, eyes):
         self._motors, self.see = motors, eyes.see
         self.read, self.command = motors.read, motors.command
+        self.still = getattr(eyes, "still", False)
 
     @property
     def motors(self) -> int:

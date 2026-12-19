@@ -290,6 +290,10 @@ def _others(eyes: _Eyes, j: Joint, known: list) -> list:
         eyes.top.looks += there.looks
         if more is None or not more.seen or any(_alike(more, q) for q in [j] + out):
             break
+        # Cameras that stand still cannot look behind a part. A strip it hid on its neighbour is
+        # then all that left with it, and a part is more than that: a tenth of the first, at least.
+        if getattr(body.body, "still", False) and more.moved.sum() < 0.1 * j.moved.sum():
+            break
         more.motor, more.drive, more.lo, more.hi = body.split(j.motor), j.motor, j.lo, j.hi
         eyes.top.home = np.append(eyes.top.home, eyes.top.home[j.motor])
         eyes.top.out = eyes.top.home
