@@ -147,11 +147,19 @@ class Robot:
     def _aim(self, limb: Limb, point_along, close_along, turn):
         if turn is not None or point_along is None:
             return turn
-        h, z = limb.hand, _unit(point_along)
+        h, z = limb.hand, np.asarray(point_along, float)
+        if h is None:
+            raise ValueError(f"{limb.name} has no hand to point. Leave point_along out")
+        if not np.linalg.norm(z) > 1e-9:
+            raise ValueError("point_along has no length")
+        z = _unit(z)
         if close_along is None:
             return (h.along, z)
         x = np.asarray(close_along, float)
-        x = _unit(x - (x @ z) * z)
+        x = x - (x @ z) * z
+        if not np.linalg.norm(x) > 1e-6:
+            raise ValueError("close_along is the same direction as point_along. Fingers close across the way a hand points: give one at an angle to it, or leave it out")
+        x = _unit(x)
         to, was = np.c_[x, np.cross(z, x), z], np.c_[h.across, np.cross(h.along, h.across), h.along]
         return to @ was.T
 

@@ -8,6 +8,7 @@ Neither is told a joint name, a link length or a gear ratio. There are none
 to tell. What comes back from describe() is what the robot found out itself.
 """
 import json
+import math
 
 import numpy as np
 
@@ -96,9 +97,40 @@ def tools(kind="anthropic") -> list:
     return out
 
 
+def _wrong(tool: dict, a: dict, robot: Robot):
+    """What is wrong with what a brain sent, in words it can act on. None if nothing is."""
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    for need in tool.get("required", []):
+        if a.get(need) is None:
+            return f'{tool["name"]} needs "{need}"'
+    for key, value in a.items():
+        kind = tool["schema"].get(key, {}).get("type")
+        if value is None or kind is None:
+            continue
+        if kind == "array" and not (isinstance(value, (list, tuple)) and len(value) == 3 and all(number(v) for v in value)):
+            return f'"{key}" has to be three numbers'
+        if kind == "number" and not number(value):
+            return f'"{key}" has to be a number'
+        if kind == "string" and not isinstance(value, str):
+            return f'"{key}" has to be a limb\'s name. They are: {[x.name for x in robot.limbs]}'
+        if kind == "object":
+            if not (isinstance(value, dict) and all(number(v) for v in value.values())):
+                return f'"{key}" has to be joint ids with a number for each, like {{"3": 0.2}}'
+            known = {str(int(j)) for j in np.flatnonzero(robot.model.known)}
+            if set(map(str, value)) - known:
+                return f"no joint {sorted(set(map(str, value)) - known)}. describe() lists the joints"
+    return None
+
+
 def call(robot: Robot, name: str, args: dict | None = None) -> dict:
     """Do what a tool call asks. What comes back is plain numbers and words; a mistake comes back as {"error": ...}."""
-    a = args or {}
+    a = args if isinstance(args, dict) else {}
+    tool = next((t for t in TOOLS if t["name"] == name), None)
+    if tool is None:
+        return {"error": f"no tool called {name!r}. They are: {[t['name'] for t in TOOLS]}"}
+    wrong = _wrong(tool, a, robot)
+    if wrong:
+        return {"error": wrong}
     try:
         if name == "describe":
             return robot.describe()
@@ -133,9 +165,10 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
             return {"put_down": robot.put(limb, a["at"])}
     except StopIteration:
         return {"error": f"no limb called {a.get('limb')!r}. They are: {[x.name for x in robot.limbs]}"}
-    except (KeyError, TypeError, ValueError, IndexError) as e:
+    except ValueError as e:  # said in words where it was raised
+        return {"error": str(e)}
+    except Exception as e:  # whatever a brain sends, the robot's side stays up and says what went wrong
         return {"error": f"{type(e).__name__}: {e}"}
-    return {"error": f"no tool called {name!r}. They are: {[t['name'] for t in TOOLS]}"}
 
 
 def _plain(x):

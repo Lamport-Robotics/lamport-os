@@ -76,6 +76,35 @@ def test_tools_do_what_they_say(robot):
     assert call(robot, "home")["got_there"]
 
 
+def test_nonsense_from_a_brain_is_answered_in_words(robot):
+    nan = float("nan")
+    was = robot.body.read()
+    asks = [
+        ("reach", {"limb": "hand0", "to": [0.2, 0.0]}),
+        ("reach", {"limb": "hand0", "to": "over there"}),
+        ("reach", {"limb": "hand0", "to": [nan, 0, 0.2]}),
+        ("reach", {"limb": 3, "to": [0.2, 0, 0.2]}),
+        ("reach", {"limb": "hand0", "to": [0.2, 0, 0.2], "point_along": [0, 0, 0]}),
+        ("reach", {"limb": "hand0", "to": [0.2, 0, 0.2], "point_along": [0, 0, -1], "close_along": [0, 0, -1]}),
+        ("reach", {"limb": "finger1", "to": [0.2, 0, 0.2], "point_along": [0, 0, -1]}),
+        ("nudge", {"limb": "hand0", "by": [0, 0, 0.01], "rot": "a bit"}),
+        ("close", {"limb": "hand0", "shut": "tight"}),
+        ("take", {"limb": "hand0"}),
+        ("put", {"limb": "hand0", "at": [nan, nan, nan]}),
+        ("move", {"joints": [0.1, 0.2]}),
+        ("move", {"joints": {"shoulder": 0.1}}),
+        ("move", {"joints": {"-1": 0.1}}),
+        ("move", {"joints": {"0": nan}}),
+        (None, {}),
+    ]
+    for name, args in asks:
+        got = call(robot, name, args)
+        assert "error" in got and "Error" not in got["error"], (name, args, got)  # told in words, not with a traceback's name
+        assert np.array_equal(robot.body.read(), was), (name, args)  # and nothing moved
+    assert "three numbers" in call(robot, "reach", {"limb": "hand0", "to": [0.2, 0.0]})["error"]
+    assert "needs" in call(robot, "take", {"limb": "hand0"})["error"]
+
+
 def test_seven_numbers_drive_the_hand(robot):
     steer = Steer(robot)
     robot.move({robot.limbs[0].joints[1]: 0.5})
