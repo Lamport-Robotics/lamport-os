@@ -100,7 +100,7 @@ def run(path, cameras=3, pixels=640, room=False, reach=0, say=print) -> dict:
     began = time.time()
     skeleton = discover(Joined(body, scored), say=None)
     found = score(skeleton, body.truth())
-    out.update({k: found[k] for k in ("motors", "seen", "kind", "parent", "extra", "axis_deg", "axis_deg_worst", "axis_mm", "axis_mm_worst", "looks")})
+    out.update({k: found[k] for k in ("parts", "seen", "kind", "parent", "extra", "axis_deg", "axis_deg_worst", "axis_mm", "axis_mm_worst", "looks")})
     out["learn_s"] = time.time() - began
     if reach:
         body.reset()
@@ -115,7 +115,7 @@ def told(r) -> str:
     lines = [
         f"{r['used']} of {r['cameras']} cameras placed, {r['place_looks']} looks. Off from where they really stand: {placed}",
         "the middle of the robot as each has it, from where it really is: " + (", ".join(f"{a:.1f} mm" for a in r["apart"]) or "there is only the one"),
-        f"joints seen {r['seen']} of {r['motors']}, right kind {r['kind']}, right parent {r['parent']}, parts that are not there {r['extra']}",
+        f"parts found {r['seen']} of {r['parts']}, right kind {r['kind']}, right parent {r['parent']}, parts that are not there {r['extra']}",
         f"axis direction off {r['axis_deg']:.2f} deg median, {r['axis_deg_worst']:.2f} worst. axis position off {r['axis_mm']:.2f} mm median, {r['axis_mm_worst']:.2f} worst",
         f"{r['looks']} looks to learn it. {r['place_s']:.0f} s and {r['learn_s']:.0f} s of this computer's time",
     ]
