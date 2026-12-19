@@ -28,12 +28,12 @@ TOOLS = [
     ),
     dict(
         name="look",
-        description="What the cameras see that is not the robot: one entry per thing, biggest first, with its centre, its size, the middle of its top (z is up) and how wide it is there.",
+        description="What the cameras see that is not the robot: one entry per thing, biggest first, with its centre, its size, the middle of its top (z is up) and how wide it is there. Things that touch are seen as one: with top_flat false, something narrower stands on it, and top is the top of that. fits names the hands that open wide enough to take it by that top.",
         schema={},
     ),
     dict(
         name="where",
-        description="Where a limb's end is now. For a hand, also which way it points, which way its fingers close and how far shut it is (0 open, 1 shut).",
+        description="Where a limb's end is now. For a hand, also which way it points, which way its fingers close, how far shut it is (0 open, 1 shut) and whether it is holding something.",
         schema={"limb": _LIMB},
         required=["limb"],
     ),
@@ -146,13 +146,15 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
             at, R = robot.where(limb)
             out = {"at": _plain(at)}
             if limb.hand:
-                out.update(points_along=_plain(R @ limb.hand.along), closes_along=_plain(R @ limb.hand.across), shut=round(robot.grip(limb), 3))
+                out.update(points_along=_plain(R @ limb.hand.along), closes_along=_plain(R @ limb.hand.across), shut=round(robot.grip(limb), 3), holding=limb.name in robot.holding)
             return out
         if name == "reach":
             got = robot.reach(limb, a["to"], point_along=a.get("point_along"), close_along=a.get("close_along"))
             out = {"arrived": bool(got.arrived), "ways_blocked": int(got.blocked), "things_seen_in_the_way": bool(got.things)}
             if got.seen:
                 out["off_by"] = round(got.seen[-1], 5)
+            if not got.arrived:
+                out["why"] = "no way there was found that keeps clear of the things around and of the robot itself. A place in or right on a thing cannot be reached: aim above it, or use take and put, which come straight down"
             return out
         if name == "nudge":
             if np.linalg.norm(a["by"]) > REACH or np.linalg.norm(a.get("rot") or 0) > TURN:
@@ -163,8 +165,17 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
         if name == "close":
             return robot.close(limb, float(a.get("shut", 1.0)))
         if name == "take":
-            return {"has_hold_of_something": robot.take(limb, a["at"], float(a.get("wide", 0.0)))}
+            wide = float(a.get("wide", 0.0))
+            if wide > 1.25 * limb.hand.width:  # with room for what a look gets wrong: no use going there
+                return {"has_hold_of_something": False, "why": f"it is {wide * 1e3:.0f} mm wide there and {limb.name} opens to {limb.hand.width * 1e3:.0f} mm. look says which hands fit a thing"}
+            if robot.take(limb, a["at"], float(a.get("wide", 0.0))):
+                return {"has_hold_of_something": True}
+            shut = robot.grip(limb) > 0.5  # it opens before it goes over a place: shut now, it came down and closed
+            why = "the hand came down there and shut on nothing. Give the top of the thing as look reports it" if shut else "no way was found to get the hand over that place"
+            return {"has_hold_of_something": False, "why": why}
         if name == "put":
+            if limb.name not in robot.holding:  # a brain that let go by mistake should hear of it, not watch an empty hand set nothing down
+                return {"put_down": False, "why": f"{limb.name} is not holding anything: its fingers did not stop on something the last time they shut. Use take first"}
             return {"put_down": robot.put(limb, a["at"])}
     except StopIteration:
         return {"error": f"no limb called {a.get('limb')!r}. They are: {[x.name for x in robot.limbs]}"}

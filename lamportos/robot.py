@@ -100,6 +100,8 @@ class Robot:
             frame="metres, in the frame of the camera rig. Angles in radians. Joint values count from the pose it was switched on in.",
             joints=joints, limbs=limbs, unknown_motors=[int(j) for j in np.flatnonzero(~m.known)],
             size=_round(float(np.ptp(m.cloud, 0).max())),
+            use="look lists what is around the robot. take picks a thing up with a hand, by the top that look reports for it, and put sets it down "
+            "somewhere. reach and nudge move the end of a limb and leave its hand as it is. close shuts or opens a hand where it is.",
         )
 
     def _span(self, limb: Limb):
@@ -394,7 +396,10 @@ class Robot:
             if len(pts) >= 12:
                 high = pts[pts[:, 2] > pts[:, 2].max() - 3 * m.grain]  # with z up, the top of it: where a hand from above would go
                 peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, pts[:, 2].max()]
-                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(float(np.ptp(high[:, :2], 0).max())), points=len(pts)))
+                wide = float(np.ptp(high[:, :2], 0).max())
+                flat = bool(wide > 0.7 * np.ptp(pts[:, :2], 0).max())  # the top is about as wide as the whole of it: nothing smaller stands there
+                fits = [x.name for x in self.limbs if x.hand and wide < x.hand.width]  # the hands that open wide enough to close on that top
+                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(wide), top_flat=flat, fits=fits, points=len(pts)))
         return sorted(out, key=lambda t: -t["points"])
 
 

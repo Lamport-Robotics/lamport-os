@@ -73,6 +73,15 @@ def test_tools_do_what_they_say(robot):
     assert "error" in call(robot, "fly", {})
     assert "error" in call(robot, "reach", {"limb": "hand0"})
     assert "error" in call(robot, "close", {"limb": "finger1"})
+    # an empty hand has nothing to put down, and says so without going anywhere
+    call(robot, "close", {"limb": "hand0", "shut": 0})
+    was = robot.body.read()
+    got = call(robot, "put", {"limb": "hand0", "at": at["at"]})
+    assert got["put_down"] is False and "take" in got["why"] and np.array_equal(robot.body.read(), was)
+    assert "take" in robot.describe()["use"]
+    wide = robot.limbs[0].hand.width
+    got = call(robot, "take", {"limb": "hand0", "at": at["at"], "wide": 2 * wide})  # wider than the hand opens: it says so and stays
+    assert got["has_hold_of_something"] is False and "opens to" in got["why"] and np.array_equal(robot.body.read(), was)
     assert call(robot, "home")["got_there"]
 
 
