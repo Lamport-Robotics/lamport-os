@@ -11,7 +11,11 @@ there is a floor under the robot and a wall behind it as well. With `reach`
 its limbs are then sent to points they are shown, as in bench/reach.py, and
 what a look there can do is what these cameras see from where they stand.
 
-Where the simulator put the cameras is used for the score and nothing else.
+The frame all of it comes out in is the first camera's own, and a camera
+here reads every depth a little long or short. So the score lays that frame
+over the simulator's by where the first camera really stands and by how long
+it reads: a point is then scored where that camera would show it. Both are
+used for the score and nothing else.
 """
 import sys
 import time
@@ -44,13 +48,18 @@ def stood(path, cameras=3, pixels=640, room=False, seed=3) -> SimBody:
 class Scored:
     """What the rig sees, given in the simulator's frame so that it can be scored there. A change of frame and nothing else."""
 
-    def __init__(self, rig, to_sim):
-        self._rig, self._T = rig, to_sim
+    def __init__(self, rig, first, eye):
+        self._rig, self._in, self._out, self._long = rig, inverse(rig.at[first]), eye.truth, eye.long
+
+    def to_sim(self, points) -> np.ndarray:
+        """Where the simulator has what the rig has at these points: through the first camera, with its depths put right."""
+        return apply(self._out, apply(self._in, points) / self._long)
 
     def see(self, centre=None, radius=None) -> np.ndarray:
         if centre is not None:
-            centre = apply(inverse(self._T), np.asarray(centre, float)[None])[0]
-        return apply(self._T, self._rig.see(centre, radius))
+            centre = apply(inverse(self._in), apply(inverse(self._out), np.asarray(centre, float)[None]) * self._long)[0]
+            radius = radius * self._long
+        return self.to_sim(self._rig.see(centre, radius))
 
 
 class Through:
@@ -71,8 +80,9 @@ def run(path, cameras=3, pixels=640, room=False, reach=0, say=print) -> dict:
     rig = Rig(eyes)
     rig.place(body, say=lambda line: say("    " + line))
     first = rig.used.index(True)
+    scored = Scored(rig, first, eyes[first])
     to_sim = eyes[first].truth @ inverse(rig.at[first])
-    out = dict(cameras=cameras, used=int(sum(rig.used)), place_looks=looks[0] // cameras, place_s=time.time() - start, deg=[], mm=[])
+    out = dict(cameras=cameras, used=int(sum(rig.used)), place_looks=looks[0] // cameras, place_s=time.time() - start, deg=[], mm=[], apart=[])
     middle = rig.ball[0]
     for c, eye in enumerate(eyes):
         if rig.used[c] and c != first:
@@ -80,17 +90,19 @@ def run(path, cameras=3, pixels=640, room=False, reach=0, say=print) -> dict:
             out["deg"].append(float(np.degrees(np.arccos(np.clip((np.trace(off[:3, :3]) - 1) / 2, -1, 1)))))
             there = apply(inverse(rig.at[c]), middle[None])  # the middle of the robot, as that camera has it
             out["mm"].append(float(np.linalg.norm(apply(to_sim @ rig.at[c], there) - apply(eye.truth, there)) * 1e3))
+            # and how far the rig puts that from where the thing this camera saw there really is
+            out["apart"].append(float(np.linalg.norm(scored.to_sim(middle[None]) - apply(eye.truth, there / eye.long)) * 1e3))
     if rig.floor is not None:
         out["up_deg"] = float(np.degrees(np.arccos(np.clip(to_sim[2, 2], -1, 1))))
     body.reset()
     began = time.time()
-    skeleton = discover(Joined(body, Scored(rig, to_sim)), say=None)
+    skeleton = discover(Joined(body, scored), say=None)
     found = score(skeleton, body.truth())
     out.update({k: found[k] for k in ("motors", "seen", "kind", "parent", "extra", "axis_deg", "axis_deg_worst", "axis_mm", "axis_mm_worst", "looks")})
     out["learn_s"] = time.time() - began
     if reach:
         body.reset()
-        rows = trial(Through(body, Scored(rig, to_sim)), Model(skeleton), per_limb=reach, seed=0)
+        rows = trial(Through(body, scored), Model(skeleton), per_limb=reach, seed=0)
         out["reaches"], out["limbs"] = len(rows), len({r["link"] for r in rows})
         out["miss"] = [[float(np.median(v)), float(np.percentile(v, 95)), float(v.max())] for v in (stage(rows, k) * 1e3 for k in range(3))]
     return out
@@ -100,6 +112,7 @@ def told(r) -> str:
     placed = ", ".join(f"{d:.2f} deg and {m:.1f} mm" for d, m in zip(r["deg"], r["mm"], strict=True)) or "there is only the one"
     lines = [
         f"{r['used']} of {r['cameras']} cameras placed, {r['place_looks']} looks. Off from where they really stand: {placed}",
+        "the middle of the robot as each has it, from where it really is: " + (", ".join(f"{a:.1f} mm" for a in r["apart"]) or "there is only the one"),
         f"joints seen {r['seen']} of {r['motors']}, right kind {r['kind']}, right parent {r['parent']}, parts that are not there {r['extra']}",
         f"axis direction off {r['axis_deg']:.2f} deg median, {r['axis_deg_worst']:.2f} worst. axis position off {r['axis_mm']:.2f} mm median, {r['axis_mm_worst']:.2f} worst",
         f"{r['looks']} looks to learn it. {r['place_s']:.0f} s and {r['learn_s']:.0f} s of this computer's time",
