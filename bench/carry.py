@@ -4,13 +4,15 @@
 
 The bench sets the scene where this robot's hand can get to, which it works
 out from the learned model. After that the robot is on its own: it looks,
-finds the can, takes it and puts it down, through nothing but lamportos.Robot.
+finds the can, takes it and puts it down, through nothing but the calls a
+language model gets from lamportos.brain.
 """
 import sys
 
 import numpy as np
 
 sys.path.insert(0, ".")
+from lamportos.brain import call  # noqa: E402
 from lamportos.geometry import apply  # noqa: E402
 from lamportos.model import Model  # noqa: E402
 from lamportos.robot import Robot  # noqa: E402
@@ -20,7 +22,7 @@ SHELF = np.array([0.05, 0.05, 0.004])  # half sizes
 DOWN = np.array([0.0, 0.0, -1.0])
 
 
-def scene(model: Model, hand, seed=0, most=4000, fits=None):
+def scene(model: Model, hand, seed=0, most=4000, fits=None, within=None):
     """Two places this hand can get to from above, a shelf under each, and a can that fits it.
 
     Returns the things, where they go, and where the top of the can is at the start and where it should end up.
@@ -51,6 +53,8 @@ def scene(model: Model, hand, seed=0, most=4000, fits=None):
         if np.abs(robot - shelf).max(1).min() < SHELF[0] + 0.05:  # a shelf has to stand clear of the robot as it is now
             continue
         if any(np.linalg.norm((at - s[0])[:2]) < 0.15 for s in spots):
+            continue
+        if within and any(np.linalg.norm(at - s[0]) > within for s in spots):  # for a bench that wants the two close together
             continue
         # the hand has to be able to come straight down on it from a hand's height above, pointing down
         tops = planner._tops(limb, at + [0, 0, 0.09], at, (hand.along, DOWN))
@@ -87,19 +91,21 @@ def carry(xml, model: Model, seed=0, say=None):
     body = SimBody(xml, things=sc["things"])
     body.scatter(sc["places"])
     bot = Robot(body, model)
-    limb = next(x for x in bot.limbs if x.hand is hand or (x.hand and x.hand.palm == hand.palm))
-    # from here on the robot knows only what its cameras show and where it was asked to take things from and to
-    seen = bot.look()
+    # From here on the robot is driven the way a brain would drive it: through the same few calls a language
+    # model gets, with plain numbers going in and coming out. It knows what its cameras show, and where it
+    # was asked to take things from and to.
+    limb = next(x["name"] for x in call(bot, "describe")["limbs"] if "hand" in x)
+    seen = call(bot, "look")["things"]
     near = min(seen, key=lambda t: np.linalg.norm(np.array(t["top"]) - sc["top"])) if seen else None
     if near is None:
         return dict(scene=True, saw=False)
     found = float(np.linalg.norm(np.array(near["top"]) - sc["top"]))
     say(f"sees {len(seen)} things, the can's top {found * 1e3:.1f} mm from where it is")
-    took = bot.take(limb, near["top"], near["top_wide"])
+    took = call(bot, "take", {"limb": limb, "at": near["top"], "wide": near["top_wide"]})["has_hold_of_something"]
     held = 2 in body.held()
     say(f"took it: hand says {took}, really held {held}")
-    put = bot.put(limb, sc["goal"]) if took else False
-    bot.home()
+    put = call(bot, "put", {"limb": limb, "at": sc["goal"].tolist()})["put_down"] if took else False
+    call(bot, "home")
     at = body.thing(2)
     want = sc["goal"] - [0, 0, sc["tall"] / 2]
     off = float(np.linalg.norm((at - want)[:2]))
