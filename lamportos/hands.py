@@ -13,6 +13,8 @@ come out as a hand as well, because on paper they are one.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from .geometry import apply
@@ -109,10 +111,21 @@ def _some(pts, most=300):
 
 
 def _patch(model: Model, link: int) -> np.ndarray:
-    """The surface of a part that is surely its own."""
+    """The surface of a part that is surely its own.
+
+    A part is one piece. A scrap of surface filed under it by mistake is
+    not it, and a single speck that lies on the other finger is enough to
+    make two fingers look as if they met there.
+    """
     mine = model.link == link
     firm = mine & model.firm
-    return _some(model.cloud[firm if firm.sum() >= 20 else mine].astype(float))
+    pts = model.cloud[firm if firm.sum() >= 20 else mine].astype(float)
+    if len(pts) >= 20:
+        pairs = cKDTree(pts).query_pairs(3 * model.grain, output_type="ndarray")
+        clump = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(pts),) * 2), directed=False)[1]
+        size = np.bincount(clump)
+        pts = pts[clump == np.argmax(size)]
+    return _some(pts)
 
 
 def _closing(model: Model, a: int, pa, b: int, pb, joints: list) -> tuple:
