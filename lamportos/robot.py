@@ -73,11 +73,11 @@ class Robot:
     def describe(self) -> dict:
         """The body in plain numbers, for a brain that has never seen it."""
         m, ticks = self.model, self.model.home if self.body is None else self.body.read()  # with no body to ask: as it was when it was learned
-        unit = np.abs(m.per_tick)
+        unit, now = np.abs(m.per_tick), (ticks - m.home)[m.drive] * m.per_tick
         joints = [
             dict(
                 id=int(j), kind="hinge" if m.hinge[j] else "slider", unit="rad" if m.hinge[j] else "m",
-                rides_on=int(m.parent[j]) if m.parent[j] >= 0 else None,
+                rides_on=int(m.parent[j]) if m.parent[j] >= 0 else None, now=_round(now[j]),
                 **dict(zip(("lowest", "highest"), _round(sorted((m.lo[j] * m.per_tick[j], m.hi[j] * m.per_tick[j]))), strict=True)),
                 finest_step=_round(unit[j]),
                 **({} if m.drive[j] == j else {"moves_with": int(m.drive[j])}),  # no motor of its own: it goes when that joint goes

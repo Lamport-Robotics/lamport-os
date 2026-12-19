@@ -59,6 +59,7 @@ def test_describe_is_plain_and_complete(robot):
     d = robot.describe()
     json.dumps(d)  # nothing in it but numbers, words and lists
     assert len(d["joints"]) == 5 and not d["unknown_motors"]
+    assert all(abs(j["now"]) < 0.02 for j in d["joints"] if j["kind"] == "hinge")  # read in the pose it was learned in
     assert {j["kind"] for j in d["joints"]} == {"hinge", "slider"}
     assert d["limbs"][0]["hand"]["fingers"] == 2
     for j in d["joints"]:

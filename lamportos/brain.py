@@ -23,12 +23,12 @@ _XYZ = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems":
 TOOLS = [
     dict(
         name="describe",
-        description="What this robot is: its joints, its limbs, where each limb's end is now and roughly the box it can move in, and which limbs end in a hand that closes. Call this first. Lengths are metres, in the frame of the cameras.",
+        description="What this robot is: its joints and where each is now, counted from the pose it was switched on in, its limbs, where each limb's end is and the two corners of roughly the box that end can move in (gets_from, gets_to), and which limbs end in a hand that closes. unknown_motors are motors it saw move nothing: they are left alone. Call this first. Lengths are metres, in the frame of the cameras.",
         schema={},
     ),
     dict(
         name="look",
-        description="What the cameras see that is not the robot: one entry per thing, what stands free first and the biggest first, with its centre, its size, the middle of its top (z is up) and how wide it is there. Things that touch are seen as one: with top_flat false, something narrower stands on it, top is the top of that and top_tall how far it stands up. fits names the hands that open wide enough to take it by that top. With touches_robot true there is no gap between it and the robot: it is in a hand, or it is a side of the robot the cameras had not seen before.",
+        description="What the cameras see that is not the robot: one entry per thing, what stands free first and the biggest first, with its centre, its size, the middle of its top (z is up) and how wide it is there. Things that touch are seen as one: with top_flat false, something narrower stands on it, top is the top of that and top_tall how far it stands up. fits names the hands that open wide enough to take it by that top, and points is how many camera points it is made of. With touches_robot true there is no gap between it and the robot: it is in a hand, or it is a side of the robot the cameras had not seen before.",
         schema={},
     ),
     dict(
