@@ -91,6 +91,15 @@ def test_it_is_learned_through_what_was_found(bench, body):
     assert all(deg < 5 and unit < 3 and mm < 12 for _, deg, unit, mm in rows), rows
 
 
+def test_motors_opened_another_way_are_taken_and_the_serial_ports_left_alone(bench, body, monkeypatch):
+    sim, kept = bench
+    monkeypatch.setattr(servos, "find", lambda: 1 / 0)
+    got = plugged.connect(kept, motors=sim)
+    assert got.read == sim.read and got.command == sim.command and got.motors == sim.motors
+    sim.reset()
+    assert len(got.see()) > 1000
+
+
 def test_with_nothing_plugged_in_it_says_so(monkeypatch):
     monkeypatch.setattr(servos, "find", lambda: [])
     monkeypatch.setattr(cameras, "find", lambda: [])

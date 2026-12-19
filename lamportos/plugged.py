@@ -24,15 +24,18 @@ def find() -> tuple:
     return servos.find(), cameras.find()
 
 
-def connect(kept="cameras.npz", say=None) -> Body:
+def connect(kept="cameras.npz", say=None, motors=None) -> Body:
     """Every servo and every depth camera that answers, as one body.
 
     kept is the file the cameras' places are written to the first time and
-    read from after that. Remove it when a camera has been moved.
+    read from after that. Remove it when a camera has been moved. With
+    motors given, the serial ports are left alone and those are the motors:
+    servos behind a controller (lamportos/bridged.py), or anything else
+    with read() and command().
     """
     say = say or (lambda *_: None)
-    buses, eyes = find()
-    if not buses:
+    buses, eyes = ([] if motors is not None else servos.find()), cameras.find()
+    if motors is None and not buses:
         raise RuntimeError("no servo answered on any USB serial port. Is the bus powered and its adapter plugged in?")
     if not eyes:
         raise RuntimeError("no depth camera was found. One has to be plugged in, with its maker's Python library installed")
@@ -40,8 +43,9 @@ def connect(kept="cameras.npz", say=None) -> Body:
         say(f"{len(ids)} {kind} servos on {port} at {baud} baud, numbered {ids}")
     for kind, name in eyes:
         say(f"a {kind.__name__} camera, {name}")
-    made = [getattr(servos, kind)(port, baud, ids) for port, kind, baud, ids in buses]
-    motors = made[0] if len(made) == 1 else servos.Several(made)
+    if motors is None:
+        made = [getattr(servos, kind)(port, baud, ids) for port, kind, baud, ids in buses]
+        motors = made[0] if len(made) == 1 else servos.Several(made)
     rig = cameras.Rig([kind(name) for kind, name in eyes])
     if os.path.exists(kept):
         rig.load(kept)
