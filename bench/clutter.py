@@ -106,7 +106,8 @@ def report(rows, name):
 if __name__ == "__main__":
     path, keep = sys.argv[1], sys.argv[2]
     per_limb = int(sys.argv[3]) if len(sys.argv) > 3 else 10
-    body, model = SimBody(path, things=5), Model.load(keep)
+    model = Model.load(keep)
+    body = model.wire(SimBody(path, things=5))
     start = time.time()
     for eyes, name in ((True, "looking first"), (False, "not looking")):
         rows = trial(body, model, per_limb, say=print if eyes else None, eyes=eyes)

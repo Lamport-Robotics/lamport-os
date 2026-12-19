@@ -30,6 +30,7 @@ def trial(body, model, per_limb=10, seed=0, say=None, turn=False) -> list:
     """With turn, the limb is also asked to end up turned the way it was in the pose the point came from."""
     say = say or (lambda *_: None)
     rng, rows = np.random.default_rng(seed), []
+    body = model.wire(body)
     body.reset()
     for link, point in model.tips():
         chain = model.motors(link)
@@ -68,7 +69,7 @@ def shown(body, model, chain, now, rng, whole=False):
         pose = model.home.copy()
         pose[chain] += np.round(rng.uniform(model.lo[chain], model.hi[chain]))
         body.command(pose)
-        arrived = np.abs(body.read() - pose).max() <= 1
+        arrived = np.abs(body.read() - pose[model.drive]).max() <= 1
         pose[chain] += rng.uniform(-0.5, 0.5, len(chain))  # a point has no reason to sit where whole ticks put the limb
         body.put(pose)
         at, turned = now()

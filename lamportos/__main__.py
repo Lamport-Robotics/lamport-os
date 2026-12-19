@@ -41,7 +41,8 @@ def show(robot: Robot) -> str:
         lines.append(f"motors it could make nothing of: {d['unknown_motors']}")
     for j in d["joints"]:
         on = "the base" if j["rides_on"] is None else f"joint {j['rides_on']}"
-        lines.append(f"  joint {j['id']:2d}  {j['kind']:6s} on {on:9s} {j['lowest']:+.3f} to {j['highest']:+.3f} {j['unit']}")
+        with_ = f", goes with joint {j['moves_with']}: one motor moves both" if "moves_with" in j else ""
+        lines.append(f"  joint {j['id']:2d}  {j['kind']:6s} on {on:9s} {j['lowest']:+.3f} to {j['highest']:+.3f} {j['unit']}{with_}")
     for x in d["limbs"]:
         what = f"  {x['name']}: {len(x['joints'])} joints, end at {x['at']}"
         if "hand" in x:

@@ -91,9 +91,11 @@ ZOO = {
 
 
 def _hidden(path, truth, unseen) -> list:
-    """Of the joints that were not found, the ones nobody could have: moving them changes nothing a camera can see.
+    """Of the parts that were not found, the ones nobody could have: moving them changes nothing a camera can see.
 
-    A bare wrist flange is round. It turns, and looks the same.
+    A bare wrist flange is round. It turns, and looks the same. The whole
+    view is asked, and then a close one around the joint, since a small part
+    can be plain close up and lost from afar: that one was missed, not hidden.
     """
     from scipy.spatial import cKDTree
 
@@ -102,17 +104,28 @@ def _hidden(path, truth, unseen) -> list:
     if not unseen:
         return []
     body, out = SimBody(path), []
-    home, first = body.read(), body.see()
-    grain = float(np.percentile(cKDTree(body.see()).query(first)[0], 99))
-    for name in unseen:
-        motor, most = truth["name"].index(name), 0
+    home, size = body.read(), float(np.ptp(body.see(), 0).max())
+    motor = dict(zip(truth["name"], range(len(truth["name"])), strict=True))
+    motor.update({a["name"]: a["motor"] for a in truth.get("also", [])})
+    spot = dict(zip(truth["name"], truth["point"], strict=True))
+    spot.update({a["name"]: a["point"] for a in truth.get("also", [])})
+
+    def changes(where) -> int:
+        first = body.see(*where)
+        if len(first) < 50:
+            return 0
+        grain, most = float(np.percentile(cKDTree(body.see(*where)).query(first)[0], 99)), 0
         for sign in (1, -1):
             want = home.copy()
-            want[motor] += sign * 1e7
+            want[motor[name]] += sign * 1e7
             body.command(want)
-            most = max(most, int((cKDTree(body.see()).query(first)[0] > 1.5 * grain).sum()))
+            now = body.see(*where)
+            most = max(most, int((cKDTree(now).query(first)[0] > 1.5 * grain).sum()) if len(now) else len(first))
             body.command(home)
-        if most < 40:
+        return most
+
+    for name in unseen:
+        if changes(()) < 40 and changes((np.asarray(spot[name], float), 0.12 * size)) < 40:
             out.append(name)
     return out
 
@@ -161,8 +174,10 @@ def one(name, path, camera=None, per_limb=3, keep=None, tries=3):
 def line(r) -> str:
     if "error" in r and "motors" not in r:
         return f"{r['name']:18s} FAILED after {r['took']:.0f} s: {r['error']}"
+    parts = r.get("parts", r["motors"])
     text = (
-        f"{r['name']:18s} {r['motors']:3d} motors, {r['seen']:3d} reported, {r['parent']:3d} on the right part, {len(r['wrong']):2d} wrong, "
+        f"{r['name']:18s} {r['motors']:3d} motors" + (f" moving {parts} parts" if parts != r["motors"] else "") + f", {r['seen']:3d} reported, "
+        f"{r['parent']:3d} on the right part, {len(r['wrong']) + r.get('extra', 0):2d} wrong, "
         f"axis {r['axis_deg']:.2f} deg ({r['axis_deg_worst']:.2f}), units {r['scale_pct']:.2f} %, travel right for {r['range']}, {r['looks']} looks"
     )
     if r.get("hidden"):
@@ -194,5 +209,5 @@ if __name__ == "__main__":
             done.append(r)
             print(line(r), flush=True)
             (out / f"{r['name']}.json").write_text(json.dumps(r, default=float))
-    whole = [r for r in done if "motors" in r and not r["wrong"] and not set(r["unseen"]) - set(r.get("hidden", []))]
+    whole = [r for r in done if "motors" in r and not r["wrong"] and not r.get("extra") and not set(r["unseen"]) - set(r.get("hidden", []))]
     print(f"{len(done)} robots, {sum('motors' in r for r in done)} learned, every joint that can be seen to move reported and right in {len(whole)}")

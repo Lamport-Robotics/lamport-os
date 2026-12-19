@@ -97,7 +97,8 @@ class Film:
 
 
 def main(path, keep, out, azim=-60, elev=15, per_limb=1, seed=0, things=0):
-    body, model = SimBody(path, things=things), Model.load(keep)
+    model = Model.load(keep)
+    body = model.wire(SimBody(path, things=things))
     film, rng, home = Film(body, model, azim, elev), np.random.default_rng(seed), model.home
     moves = model.link[film.pick] >= 0  # keep the picture on what moves, not on a pedestal or a forearm
     size = float(np.linalg.norm(model.cloud.max(0) - model.cloud.min(0)))

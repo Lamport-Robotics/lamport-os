@@ -25,7 +25,9 @@ def main(path, seed=0, loud=True, camera=None):
         flags = "".join(c if r[k] else "-" for c, k in (("K", "kind"), ("P", "parent"), ("R", "range")))
         print(f"{r['motor']:3} {r['name']:28} {flags}  axis {r['axis_deg']:6.2f} deg {r.get('axis_mm', float('nan')):7.2f} mm  scale {r['scale_pct']:5.2f} %")
     print(
-        f"{s['seen']}/{s['motors']} seen, kind {s['kind']}, parent {s['parent']}, range {s['range']} of {s['seen']}; "
+        (f"{s['motors']} motors moving {s['parts']} parts: " if s["parts"] != s["motors"] else "")
+        + f"{s['seen']}/{s['parts']} seen, kind {s['kind']}, parent {s['parent']}, range {s['range']} of {s['seen']}"
+        + (f", {s['extra']} that are not there" if s["extra"] else "") + "; "
         f"axis median {s['axis_deg']:.2f} deg / {s['axis_mm']:.2f} mm, scale {s['scale_pct']:.2f} %; "
         f"{s['looks']} looks, {time.time() - start:.1f} s"
     )

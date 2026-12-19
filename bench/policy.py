@@ -121,7 +121,7 @@ def episode(xml, model: Model, seed, brain, shake=0.0, keep=None, most=150):
     hand = next((h for h in bot.hands if h.palm >= 0 and len(h.fingers) == 2), None)
     if hand is None:
         return None
-    sc = scene(model, hand, seed, fits=SimBody(xml).fits, within=0.35)
+    sc = scene(model, hand, seed, fits=model.wire(SimBody(xml)).fits, within=0.35)
     if sc is None:
         return dict(scene=False)
     rng = np.random.default_rng(1000 + seed)

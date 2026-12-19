@@ -89,7 +89,7 @@ def carry(xml, model: Model, seed=0, say=None):
     hand = next((h for h in Robot(None, model).hands if h.palm >= 0), None)
     if hand is None:
         return None
-    sc = scene(model, hand, seed, fits=SimBody(xml).fits)
+    sc = scene(model, hand, seed, fits=model.wire(SimBody(xml)).fits)
     if sc is None:
         return dict(scene=False)
     body = SimBody(xml, things=sc["things"])
