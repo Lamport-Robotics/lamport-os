@@ -47,7 +47,7 @@ class SimBody:
         m, self._d = self._m, mujoco.MjData(self._m)
         d, rng = self._d, np.random.default_rng(seed)
         self._rng, self._seed = rng, seed
-        k = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, key)
+        k = _key(m, key)
         if k >= 0:
             mujoco.mj_resetDataKeyframe(m, d, k)
         elif things:
@@ -420,12 +420,38 @@ class SimBody:
         return out
 
 
+def _key(m, key) -> int:
+    """Which of a model's saved poses it starts in, or -1 for the pose it was built in.
+
+    The one called key, if it has one. But a model can be built in a pose no
+    robot could be in, two arms run through each other, with the pose it does
+    rest in saved under some other name. A robot is never switched on with
+    its parts inside one another: if they are in the built pose and a saved
+    pose has none of that, the saved pose is where it starts.
+    """
+    k = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, key)
+    if k >= 0 or not m.nkey:
+        return k
+    d = mujoco.MjData(m)
+
+    def inside(q) -> int:
+        d.qpos[:] = q
+        mujoco.mj_forward(m, d)
+        return sum(c.dist < -1e-3 for c in d.contact[: d.ncon])
+
+    if inside(m.qpos0):
+        for k in range(m.nkey):
+            if not inside(m.key_qpos[k]):
+                return k
+    return -1
+
+
 def _start(model, key):
     """Joint positions of the start pose, read from the model as it was before anything was added to it."""
     text = str(model).lstrip().startswith("<")
     plain = mujoco.MjModel.from_xml_string(model) if text else mujoco.MjModel.from_xml_path(str(model))
     d = mujoco.MjData(plain)
-    k = mujoco.mj_name2id(plain, mujoco.mjtObj.mjOBJ_KEY, key)
+    k = _key(plain, key)
     if k >= 0:
         mujoco.mj_resetDataKeyframe(plain, d, k)
     return d.qpos.copy()
@@ -467,7 +493,7 @@ def _load(model, things, key):
     if not things:
         return plain
     d = mujoco.MjData(plain)
-    k = mujoco.mj_name2id(plain, mujoco.mjtObj.mjOBJ_KEY, key)
+    k = _key(plain, key)
     if k >= 0:
         mujoco.mj_resetDataKeyframe(plain, d, k)
     mujoco.mj_forward(plain, d)
