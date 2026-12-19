@@ -150,8 +150,14 @@ def _meet(model: Model, a: int, pa, b: int, pb, joints: list):
     # fingers need not touch when shut, and many do not. They have to take most of the gap away
     if tight > 0.4 * wide or wide < tight + max(8 * fine, 0.005):
         return None
-    _, i, k = gap(shut)
-    return dict(shut=model.home[joints] + shut, open=model.home[joints] + apart, tight=tight, wide=wide, spots=(pa[i], pb[k]))
+    # Where they meet: not the one pair of points that happens to be nearest, which could be anywhere
+    # along two flat pads, but the middle of all of each patch that faces the other across that gap.
+    ticks = model.home.copy()
+    ticks[joints] += shut
+    frames = model.frames(ticks)
+    dist, at = cKDTree(apply(frames[b], pb)).query(apply(frames[a], pa))
+    face = dist <= tight + max(2 * fine, 1e-3)
+    return dict(shut=model.home[joints] + shut, open=model.home[joints] + apart, tight=tight, wide=wide, spots=(np.median(pa[face], 0), np.median(pb[at[face]], 0)))
 
 
 def _hand(model: Model, palm: int, found: list) -> Hand:
