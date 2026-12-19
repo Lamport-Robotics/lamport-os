@@ -429,7 +429,7 @@ class Robot:
                 close = pts[away[blob == k] < 5.5 * m.grain]
                 touches = bool(len(close) and (own.query_ball_point(close, 5.5 * m.grain, return_length=True) >= 6).any())
                 high = pts[pts[:, 2] > pts[:, 2].max() - 3 * m.grain]  # with z up, the top of it: where a hand from above would go
-                peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, pts[:, 2].max()]
+                peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, _level(high)]
                 wide = float(np.ptp(high[:, :2], 0).max())
                 flat = bool(wide > 0.7 * np.ptp(pts[:, :2], 0).max())  # the top is about as wide as the whole of it: nothing smaller stands there
                 fits = [x.name for x in self.limbs if x.hand and wide < x.hand.width]  # the hands that open wide enough to close on that top
@@ -438,10 +438,18 @@ class Robot:
                     for z in np.arange(peak[2] - 2 * m.grain, pts[:, 2].min(), -m.grain):
                         level = pts[np.abs(pts[:, 2] - z) < m.grain]
                         if len(level) >= 6 and np.ptp(level[:, :2], 0).max() > 1.5 * wide + 2 * m.grain:
-                            tall = float(peak[2] - z + m.grain)  # the slice reaches a grain further down than its middle
+                            # what it stands on begins here: the top of that, taken the way its own top was
+                            under = pts[(pts[:, 2] < z + m.grain) & (np.abs(pts[:, :2] - peak[:2]).max(1) > wide / 2 + m.grain)]
+                            if len(under) >= 6:
+                                tall = float(peak[2] - _level(under[under[:, 2] > under[:, 2].max() - 3 * m.grain]))
                             break
                 out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(wide), top_flat=flat, **({} if tall is None else {"top_tall": _round(tall)}), fits=fits, touches_robot=touches, points=len(pts)))
         return sorted(out, key=lambda t: (t["touches_robot"], -t["points"]))  # what stands free first
+
+
+def _level(high) -> float:
+    """How high the top of some points is. Not the highest of them: that one is the noisiest, and it is always too high."""
+    return float(np.percentile(high[:, 2], 90))
 
 
 def _unit(v):
