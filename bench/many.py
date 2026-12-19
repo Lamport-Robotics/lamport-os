@@ -36,6 +36,10 @@ def one(seed, reach=False, turn=False, camera=None):
     kept, s["left"] = {j.motor for j in skeleton.joints if j.seen}, []
     for j in skeleton.joints:
         if j.why:
+            if j.motor >= len(truth["parent"]):
+                # a second part it took a motor to move. On these bodies one motor moves one joint: there is no such part
+                s["left"].append(dict(motor=j.motor, wrong=True, made_up=True))
+                continue
             up = truth["parent"][j.motor]
             while up is not None and up not in kept and up != j.parent:
                 up = truth["parent"][up]
@@ -60,7 +64,7 @@ if __name__ == "__main__":
     (out / f"{name}.json").write_text(json.dumps(runs, default=lambda x: bool(x) if isinstance(x, np.bool_) else float(x)))
     rows = [r for run in runs for r in run["rows"]]
     seen = [r for r in rows if r["seen"]]
-    right = lambda run: run["seen"] == run["motors"] == run["parent"] == run["kind"]
+    right = lambda run: run["seen"] == run["motors"] == run["parent"] == run["kind"] and not run["extra"]
     get = lambda k: np.array([r[k] for r in seen if k in r])
     print(f"{count} bodies, {len(rows)} joints")
     print(f"whole skeleton right: {sum(right(run) for run in runs)}/{count}")
@@ -76,6 +80,8 @@ if __name__ == "__main__":
     print(f"held in other poses: {sum(run['proved'] for run in runs)} of {len(seen)} joints")
     print(f"mended: {sum(len(run['mended']) for run in runs)}, in bodies {[run['seed'] for run in runs if run['mended']]}")
     print(f"left out: {len(left)}, of which really wrong {sum(w for *_, w in left)}: {left}")
+    made_up = sum(j.get("made_up", False) for run in runs for j in run["left"])
+    print(f"parts reported that are not there: {sum(run['extra'] for run in runs)}; taken for a second part on a motor and then left out: {made_up}")
     print(f"still wrong and not noticed (parent, kind, or axis over 3 deg): {len(wrong)}: {wrong}")
     if reach:
         from bench.reach import stage
