@@ -64,12 +64,22 @@ def connect():
     return plugged.connect("cameras.npz", say=print, motors=motors)
 ```
 
+`lamportos find` looks for such a robot on your own network and prints its address and the
+servos that answer. It asks each address once on port 9090 and moves nothing.
+
+On the one robot this has met, the controller's list said where each servo had been sent, not
+where it was. So positions are asked of the servo board instead, through the service named by
+`ask=`. It is asked for position and nothing else: on that robot, asking the same service for
+voltage or torque state brought the board's driver down. Where there is no such service the list
+is all there is, `felt` is False, and a servo that something stopped will not be noticed.
+
 A controller like that has no torque limit to turn down. So a move is sent as many small ones, at
 about a radian a second, and a servo that falls behind where it was sent is taken to have run into
 something and is told to stay where it got to. That is rougher than a quarter of the torque: the
 servo pushes as hard as it can for a few tenths of a second first. Start with one limb, on a robot
 that cannot fall, and give `limits={id: (lowest, highest)}` for any servo whose safe range you
-know.
+know. A range has to hold where the servo is now. If it does not, the driver says so and does
+not open: the first move would have dragged the servo into it.
 
 ### What has been checked
 
@@ -79,8 +89,11 @@ stand-in for rosbridge (`tests/test_bridged.py`). The placing of cameras on simu
 against where the simulator put them (`bench/tripods.py`, numbers in the README). The whole way
 from `find` to a learned robot with a simulated arm behind the stand-ins (`tests/test_plugged.py`).
 
-What has not: any of it on a servo, a controller or a camera. The first time, keep a hand on the
-power switch.
+On one real robot: finding it on the network, reading its servos, and moving three joints of
+its arm through the controller. The README has the numbers under "On a real robot".
+
+What has not: a servo bus on a serial port, any camera, and learning a real robot. The first
+time, keep a hand on the power switch.
 
 What it does not do:
 

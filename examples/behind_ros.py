@@ -7,9 +7,12 @@ On the robot, the controller that owns the servos has to be running, and
 rosbridge next to it: ros2 launch rosbridge_server rosbridge_websocket_launch.xml
 Nothing of ROS is needed on this computer.
 
+lamportos find prints the address and the servos that answer there.
+
 Start with one limb, on a robot that cannot fall: an arm, with the body
-resting on something. This has not been run on a robot yet. The first time,
-keep a hand on the power switch.
+resting on something. On a real robot this has got as far as moving an
+arm's servos. No camera has looked at one yet. The first time, keep a hand
+on the power switch.
 """
 from lamportos import bridged, plugged
 

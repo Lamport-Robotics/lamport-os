@@ -1,6 +1,6 @@
 """lamportos on the command line.
 
-    lamportos find                           what is plugged into this computer
+    lamportos find                           what is plugged into this computer, and which robots answer on its network
     lamportos check  BODY                    is this body ready to be learned?
     lamportos learn  BODY -o robot.npz       find out what it is, from nothing
     lamportos show   robot.npz               what was found
