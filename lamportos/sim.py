@@ -599,6 +599,8 @@ class _Eye:
         side, up, out = _stand(i, body._cameras, cam.get("fixed"))
         self.truth = np.eye(4)  # scoring only: from this camera's frame to the one see() reports in
         self.truth[:3, :3], self.truth[:3, 3] = np.c_[side, up, -out], origin
+        # scoring only as well: every depth this camera reads comes out this many times too long
+        self.long = 1 + cam["scale"] * np.random.default_rng([body._seed, 0, i]).standard_normal() if cam.get("stays") else 1.0
 
     def look(self) -> np.ndarray:
         seen = self._body._shot(self._i, self.truth[:3, 3], self._vec, 0, placed=False)
