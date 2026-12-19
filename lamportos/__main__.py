@@ -1,5 +1,6 @@
 """lamportos on the command line.
 
+    lamportos find                           what is plugged into this computer
     lamportos check  BODY                    is this body ready to be learned?
     lamportos learn  BODY -o robot.npz       find out what it is, from nothing
     lamportos show   robot.npz               what was found
@@ -7,10 +8,12 @@
     lamportos serve  robot.npz BODY          drive it over HTTP
     lamportos mcp    robot.npz BODY          drive it from a language model's app
 
-BODY is where the robot is. `sim:robot.xml` is a MuJoCo model standing in for
-one, `sim:robot.xml,stereo` the same seen through a stereo depth camera.
-`my_robot:connect` is yours: a module and a function in it that returns
-something with motors, read(), command() and see(). See lamportos/body.py.
+BODY is where the robot is. `auto` is whatever is plugged in: every servo bus
+and every depth camera that answers, see lamportos/plugged.py. `sim:robot.xml`
+is a MuJoCo model standing in for a robot, `sim:robot.xml,stereo` the same
+seen through a stereo depth camera. `my_robot:connect` is yours: a module and
+a function in it that returns something with motors, read(), command() and
+see(). See lamportos/body.py.
 """
 import argparse
 import importlib
@@ -24,6 +27,10 @@ from .robot import Robot
 
 def connect(where: str) -> Body:
     kind, _, rest = where.partition(":")
+    if kind == "auto":
+        from .plugged import connect as plugged
+
+        return plugged(rest or "cameras.npz", say=lambda line: print(line, file=sys.stderr))  # not on the line a model's app listens to
     if kind == "sim":
         from .sim import CAMERAS, SimBody
 
@@ -54,6 +61,7 @@ def show(robot: Robot) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="lamportos", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="what", required=True)
+    sub.add_parser("find")
     sub.add_parser("check").add_argument("body")
     p = sub.add_parser("learn")
     p.add_argument("body")
@@ -71,6 +79,19 @@ def main(argv=None) -> int:
             p.add_argument("--host", default="127.0.0.1")
     a = ap.parse_args(argv)
 
+    if a.what == "find":
+        from .plugged import find
+
+        buses, eyes = find()
+        for port, kind, baud, ids in buses:
+            print(f"{len(ids)} {kind} servos on {port} at {baud} baud, numbered {ids}")
+        for kind, name in eyes:
+            print(f"a {kind.__name__} camera, {name}")
+        if not buses:
+            print("no servo answered on any USB serial port")
+        if not eyes:
+            print("no depth camera that a library on this computer can open")
+        return int(not (buses and eyes))
     if a.what == "check":
         bad = 0
         for ok, line in check(connect(a.body)):
