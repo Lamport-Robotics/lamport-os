@@ -38,7 +38,11 @@ STEREO = dict(
 )
 # The same camera carried by hand: put down afresh for every single look, one frame each.
 HANDHELD = dict(STEREO, frames=1, stuck=0.0, stays=False)
-CAMERAS = {"stereo": STEREO, "handheld": HANDHELD}
+# The same camera on stands around the robot, as a few of them on a bench would be: put down once,
+# a little above the robot and looking down at it, and never moved. A closer look is the same
+# picture with less of it kept.
+TRIPODS = dict(STEREO, fixed=True)
+CAMERAS = {"stereo": STEREO, "handheld": HANDHELD, "tripods": TRIPODS}
 
 
 class SimBody:
@@ -195,34 +199,39 @@ class SimBody:
         return bool(bumped or any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair))
 
     def see(self, centre=None, radius=None) -> np.ndarray:
-        m, d, out, cam = self._m, self._d, [], self._camera or {}
-        if centre is None:
-            rig = _rig(*self._whole, 1.5, self._cameras, self._pixels, cam)
+        cam = self._camera or {}
+        if centre is None or cam.get("fixed"):
+            rig, view = _rig(*self._whole, 1.5, self._cameras, self._pixels, cam), 0
         else:
             rig = _rig(np.asarray(centre, float), radius, 1.1, self._cameras, self._pixels, cam)
-        view = zlib.crc32(np.round(np.r_[centre, radius] * 1e6).astype(np.int64).tobytes()) if centre is not None else 0
-        for i, (origin, vec) in enumerate(rig):
-            n = len(vec)
-            geom, dist = np.zeros(n, np.int32), np.zeros(n)
-            mujoco.mj_multiRay(m, d, origin, vec.ravel(), self._groups, 1, -1, geom, dist, None, n, 1e3)
-            hit = dist > cam.get("nearest", 0)
-            if not cam:
-                far = dist[hit] * (1 + self._noise * self._rng.standard_normal(hit.sum()))
-                out.append(origin + vec[hit] * far[:, None])
-                continue
-            noise = cam["noise"] * np.sqrt(1 / cam.get("frames", 1) + cam.get("stuck", 0) ** 2)
-            far = dist[hit] + noise * dist[hit] ** 2 * self._rng.standard_normal(hit.sum())
-            # The picture is put into the common frame from where the camera is thought to be, which is
-            # a little off. A camera left in its place is off the same way in every look from there.
-            off = np.random.default_rng([self._seed, view, i]) if cam.get("stays") else self._rng
-            far *= 1 + cam["scale"] * off.standard_normal()
-            lean = cam["tilt"] * off.standard_normal(3)
-            seen = vec[hit] * far[:, None]
-            out.append(origin + cam["shift"] * off.standard_normal(3) + seen + np.cross(lean, seen))
-        out = np.concatenate(out)
+            view = zlib.crc32(np.round(np.r_[centre, radius] * 1e6).astype(np.int64).tobytes())
+        out = np.concatenate([self._shot(i, origin, vec, view) for i, (origin, vec) in enumerate(rig)])
         if centre is not None:
             out = out[np.linalg.norm(out - centre, axis=1) <= radius]
         return out
+
+    def _shot(self, i, origin, vec, view, placed=True) -> np.ndarray:
+        """What one camera sees, in the frame every camera reports in. Without placed, as if it were known exactly where the camera stands."""
+        m, d, cam, n = self._m, self._d, self._camera or {}, len(vec)
+        geom, dist = np.zeros(n, np.int32), np.zeros(n)
+        mujoco.mj_multiRay(m, d, origin, vec.ravel(), self._groups, 1, -1, geom, dist, None, n, 1e3)
+        hit = dist > cam.get("nearest", 0)
+        if not cam:
+            far = dist[hit] * (1 + self._noise * self._rng.standard_normal(hit.sum()))
+            return origin + vec[hit] * far[:, None]
+        noise = cam["noise"] * np.sqrt(1 / cam.get("frames", 1) + cam.get("stuck", 0) ** 2)
+        far = dist[hit] + noise * dist[hit] ** 2 * self._rng.standard_normal(hit.sum())
+        # The picture is put into the common frame from where the camera is thought to be, which is
+        # a little off. A camera left in its place is off the same way in every look from there.
+        off = np.random.default_rng([self._seed, view, i]) if cam.get("stays") else self._rng
+        far *= 1 + cam["scale"] * off.standard_normal()
+        lean, shift = cam["tilt"] * off.standard_normal(3), cam["shift"] * off.standard_normal(3)
+        seen = vec[hit] * far[:, None]
+        return origin + shift + seen + np.cross(lean, seen) if placed else origin + seen
+
+    def eyes(self) -> list:
+        """The cameras one at a time, for a rig nobody has measured: each gives what it sees in a frame of its own."""
+        return [_Eye(self, i) for i in range(self._cameras)]
 
     # Holding things. There is no weight and no friction here, only this: a thing touched from two
     # opposite sides by two parts of the robot goes where they go, and when they let go it comes
@@ -550,6 +559,7 @@ def _rig(centre, radius, wide, cameras, pixels, cam):
     ball. One with a nearest distance stays that far from the ball, and with
     a fixed pixel size a small ball then gets few of them. Its error grows
     fast with distance, so it stands as close as its field of view lets it.
+    Cameras on stands are not all round the ball but in a ring, above it.
     """
     reach, half = max(3.0 * radius, cam.get("nearest", 0) + radius), wide * radius
     if "pitch" in cam:
@@ -559,12 +569,37 @@ def _rig(centre, radius, wide, cameras, pixels, cam):
     g = np.linspace(-1, 1, pixels) * half / reach
     gx, gy = np.meshgrid(g, g)
     for i in range(cameras):
-        z = 1 - 2 * (i + 0.5) / cameras
-        a = i * np.pi * (3 - np.sqrt(5))
-        out = np.array([np.sqrt(1 - z * z) * np.cos(a), np.sqrt(1 - z * z) * np.sin(a), z])
-        side = np.cross(out, [0, 0, 1.0] if abs(out[2]) < 0.9 else [1.0, 0, 0])
-        side /= np.linalg.norm(side)
-        up = np.cross(side, out)
+        side, up, out = _stand(i, cameras, cam.get("fixed"))
         vec = -out + gx[..., None] * side + gy[..., None] * up
         vec = (vec / np.linalg.norm(vec, axis=-1, keepdims=True)).reshape(-1, 3)
         yield centre + out * reach, vec
+
+
+def _stand(i, cameras, ring=False):
+    """Which way camera i is from the middle of what it looks at, and its own right and up."""
+    if ring:
+        a, high = 2 * np.pi * (i + 0.25) / cameras, np.radians(35)
+        out = np.array([np.cos(high) * np.cos(a), np.cos(high) * np.sin(a), np.sin(high)])
+    else:
+        z = 1 - 2 * (i + 0.5) / cameras
+        a = i * np.pi * (3 - np.sqrt(5))
+        out = np.array([np.sqrt(1 - z * z) * np.cos(a), np.sqrt(1 - z * z) * np.sin(a), z])
+    side = np.cross(out, [0, 0, 1.0] if abs(out[2]) < 0.9 else [1.0, 0, 0])
+    side /= np.linalg.norm(side)
+    return side, np.cross(side, out), out
+
+
+class _Eye:
+    """One of a simulated body's cameras on its own. What it sees comes in its own frame: x to its right, y up, z the way it looks."""
+
+    def __init__(self, body: SimBody, i: int):
+        self._body, self._i = body, i
+        cam = body._camera or {}
+        origin, self._vec = list(_rig(*body._whole, 1.5, body._cameras, body._pixels, cam))[i]
+        side, up, out = _stand(i, body._cameras, cam.get("fixed"))
+        self.truth = np.eye(4)  # scoring only: from this camera's frame to the one see() reports in
+        self.truth[:3, :3], self.truth[:3, 3] = np.c_[side, up, -out], origin
+
+    def look(self) -> np.ndarray:
+        seen = self._body._shot(self._i, self.truth[:3, 3], self._vec, 0, placed=False)
+        return (seen - self.truth[:3, 3]) @ self.truth[:3, :3]
