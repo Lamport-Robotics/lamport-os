@@ -1,6 +1,6 @@
 """Every robot in a MuJoCo Menagerie checkout, one after the other: learn it, reach with it, one line each.
 
-    python bench/zoo.py path/to/mujoco_menagerie [names...] [workers=6] [stereo]
+    python bench/zoo.py path/to/mujoco_menagerie [names...] [workers=6] [stereo] [out=folder]
 
 The collection is not in this repo: https://github.com/google-deepmind/mujoco_menagerie
 A model with no joints, or one driven by muscles, is not in the list.
@@ -90,7 +90,34 @@ ZOO = {
 }
 
 
-def one(name, path, camera=None, per_limb=3, keep=None):
+def _hidden(path, truth, unseen) -> list:
+    """Of the joints that were not found, the ones nobody could have: moving them changes nothing a camera can see.
+
+    A bare wrist flange is round. It turns, and looks the same.
+    """
+    from scipy.spatial import cKDTree
+
+    from lamportos.sim import SimBody
+
+    if not unseen:
+        return []
+    body, out = SimBody(path), []
+    home, first = body.read(), body.see()
+    grain = float(np.percentile(cKDTree(body.see()).query(first)[0], 99))
+    for name in unseen:
+        motor, most = truth["name"].index(name), 0
+        for sign in (1, -1):
+            want = home.copy()
+            want[motor] += sign * 1e7
+            body.command(want)
+            most = max(most, int((cKDTree(body.see()).query(first)[0] > 1.5 * grain).sum()))
+            body.command(home)
+        if most < 40:
+            out.append(name)
+    return out
+
+
+def one(name, path, camera=None, per_limb=3, keep=None, tries=3):
     from bench.reach import trial
     from bench.score import score
     from lamportos import discover
@@ -114,10 +141,17 @@ def one(name, path, camera=None, per_limb=3, keep=None):
 
             pickle.dump(skeleton, open(f"{keep}/{name}.pkl", "wb"))
             model.save(f"{keep}/{name}.npz")
+        out["minutes"] = skeleton.clock["minutes"]
+        out["hidden"] = _hidden(path, body.truth(), out["unseen"])
         rows = trial(body, model, per_limb)
         out["limbs"] = len({r["link"] for r in rows})
         out["reach"] = [r["miss"][min(1, len(r["miss"]) - 1)] for r in rows]
         out["blind"] = [r["miss"][0] for r in rows]
+        from bench.carry import carry
+        from lamportos.robot import Robot
+
+        out["hands"] = [len(h.fingers) for h in Robot(None, model).hands]
+        out["carry"] = [r for r in (carry(path, model, seed) for seed in range(tries)) if r]
     except Exception:
         out = {"error": traceback.format_exc(limit=4).strip().splitlines()[-1][:200], "trace": traceback.format_exc(limit=6)}
     out["name"], out["took"] = name, time.time() - start
@@ -131,11 +165,17 @@ def line(r) -> str:
         f"{r['name']:18s} {r['motors']:3d} motors, {r['seen']:3d} reported, {r['parent']:3d} on the right part, {len(r['wrong']):2d} wrong, "
         f"axis {r['axis_deg']:.2f} deg ({r['axis_deg_worst']:.2f}), units {r['scale_pct']:.2f} %, travel right for {r['range']}, {r['looks']} looks"
     )
+    if r.get("hidden"):
+        text += f", {len(r['hidden'])} of the missing cannot be seen to move"
+    if "minutes" in r:
+        text += f", {r['minutes']:.0f} min of robot time"
     if r.get("reach"):
         miss = np.array(r["reach"]) * 1e3
         text += f"; {r['limbs']} limbs, reach {np.median(miss):.2f} mm ({miss.max():.2f})"
-    elif "error" in r:
-        text += f"; reach FAILED: {r['error']}"
+    if r.get("carry"):
+        text += f"; carried {sum(bool(c.get('done')) for c in r['carry'])} of {len(r['carry'])}"
+    if "error" in r:
+        text += f"; then FAILED: {r['error']}"
     return text + f"; {r['took']:.0f} s"
 
 
@@ -144,7 +184,7 @@ if __name__ == "__main__":
     workers = next((int(a.split("=")[1]) for a in sys.argv[2:] if a.startswith("workers=")), 6)
     camera = next((a for a in sys.argv[2:] if a in ("stereo", "handheld")), None)
     root, names = Path(sys.argv[1]), args or list(ZOO)
-    out = Path("bench/out") / ("zoo" + (f"_{camera}" if camera else ""))
+    out = Path(next((a.split("=")[1] for a in sys.argv[2:] if a.startswith("out=")), "bench/out/zoo" + (f"_{camera}" if camera else "")))
     out.mkdir(parents=True, exist_ok=True)
     done = []
     with ProcessPoolExecutor(workers) as pool:
@@ -154,5 +194,5 @@ if __name__ == "__main__":
             done.append(r)
             print(line(r), flush=True)
             (out / f"{r['name']}.json").write_text(json.dumps(r, default=float))
-    whole = [r for r in done if "motors" in r and not r["wrong"] and not r["unseen"]]
-    print(f"{len(done)} robots, {sum('motors' in r for r in done)} learned, every joint reported and right in {len(whole)}")
+    whole = [r for r in done if "motors" in r and not r["wrong"] and not set(r["unseen"]) - set(r.get("hidden", []))]
+    print(f"{len(done)} robots, {sum('motors' in r for r in done)} learned, every joint that can be seen to move reported and right in {len(whole)}")
