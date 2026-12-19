@@ -366,7 +366,7 @@ def discover(body: Body, say=None, prove=True) -> Skeleton:
     eyes = _Eyes(body)
     joints, more = [], []
     for motor in range(body.motors):  # the count is taken now: parts split off later get numbers after these
-        j = _probe(eyes, motor, search=True)
+        j = _probe(eyes, motor)
         joints.append(j)
         if j.seen:
             where = "close up" if j.eyes.focus else "from afar"
@@ -437,19 +437,13 @@ def _make_room(eyes: _Eyes, j: Joint, joints: list):
     return again
 
 
-def _probe(eyes: _Eyes, motor: int, search=False) -> Joint:
+def _probe(eyes: _Eyes, motor: int) -> Joint:
     j = Joint(motor)
     # how far it can travel, from the encoder alone
     j.hi = eyes.go({motor: 1e7})[motor]
     j.lo = eyes.go({motor: -1e7})[motor]
     eyes.go({})
     best, hint = _both_ways(eyes, motor)
-    if search and best is None and _target(eyes, best, hint) is None:
-        found = _search(eyes, motor, j.lo, j.hi)
-        if found:
-            eyes, hint = found
-            best, more = _both_ways(eyes, motor)
-            hint = more if len(more) else hint
     for _ in range(4):
         target = _target(eyes, best, hint)
         if target is None:
@@ -498,40 +492,6 @@ def _probe(eyes: _Eyes, motor: int, search=False) -> Joint:
     j.moved, j.after = best["moved"], best["after"]
     j.whole = not _cut(eyes, j.moved) and not _runs_on(eyes, j)
     return j
-
-
-def _search(eyes: _Eyes, motor: int, lo: float, hi: float):
-    """The encoder says a motor turns, and from afar nothing is seen to move. Go over the robot piece by piece, close up.
-
-    A gripper on a long arm opens a few millimetres. In a look at the whole
-    arm that is less than the gap between two points. Returns the close view
-    in which the most left its place, and what left, or None.
-    """
-    far = hi if abs(hi) >= abs(lo) else lo
-    if abs(far) < 4 or len(eyes.cloud) < 200:
-        return None
-    radius = 0.12 * float(np.linalg.norm(np.ptp(eyes.cloud, 0)))
-    # centres spread over the surface so that every point is in some view, well inside it
-    pts = eyes.cloud[:: max(1, len(eyes.cloud) // 4000)]
-    centres, away = [pts[0]], np.linalg.norm(pts - pts[0], axis=1)
-    while away.max() > 0.7 * radius and len(centres) < 60:
-        centres.append(pts[int(np.argmax(away))])
-        away = np.minimum(away, np.linalg.norm(pts - centres[-1], axis=1))
-    views = [v for v in (eyes.closer(c, radius) for c in centres) if len(v.cloud) >= 200 and np.isfinite(v.grain)]
-    if abs(eyes.go({motor: far})[motor]) < 4:
-        eyes.go({})
-        return None
-    after = [v.see() for v in views]
-    eyes.go({})
-    best = None
-    for v, cloud in zip(views, after, strict=True):
-        if len(cloud) < 50:
-            continue
-        gone = v.cloud[cKDTree(cloud).query(v.cloud)[0] > v.near]
-        gone = _clump(gone, 3 * v.near)
-        if len(gone) >= 20 + 3 * v.floor and (best is None or len(gone) > len(best[1])):
-            best = (v, gone)
-    return best
 
 
 def _stayed(eyes: _Eyes, fit, looks) -> np.ndarray:
