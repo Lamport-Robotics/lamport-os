@@ -100,9 +100,10 @@ or drive it there, before handing it to a brain.
 
 ## What will not work yet
 
-- A motor that moves two parts at once, like a geared two-finger gripper or a linkage. In the
-  simulations every joint has its own motor. The bigger part is what gets measured; the other is
-  not in the model.
+- A linkage. One motor that moves two parts, each its own way about a fixed axis, is found: the
+  gripper most arms have comes out as two fingers on one motor. A four-bar gripper, where a pad
+  rides on a link that rides on the driven one, is not. The driven part is what gets measured.
+- Tendons that share a motor between joints the way a real hand's do.
 - A part that looks the same however it is turned, like a bare round wrist flange. The motor turns
   and nothing is seen to move, and it is left out and listed. Bolt the tool on first.
 - A robot that has to balance. Learning assumes the base stays where it is: hang a legged robot
