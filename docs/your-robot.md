@@ -4,9 +4,97 @@ Nothing in this file has been run on hardware yet. Everything LamportOS has done
 on simulated robots behind the same four calls described here. This is what a real one has to offer,
 and what to watch for the first time.
 
+## Servos on a USB adapter, and depth cameras on stands
+
+If that is your robot, there is nothing to write.
+
+```bash
+pip install -e ".[servos,realsense]"     # or oak, or iphone, for the camera you have
+lamportos find
+lamportos learn auto -o robot.npz
+```
+
+`find` moves nothing. It asks every USB serial port for Feetech STS and SMS servos and for
+Dynamixel X-series servos on Protocol 2.0, at the speeds they usually talk at, and asks the camera
+libraries that are installed what is plugged in: RealSense, OAK, or an iPhone or iPad with a LiDAR
+streaming through the Record3D app. It prints what answered.
+
+`learn auto` takes all of it for one robot:
+
+1. Every servo is held to a quarter of its torque and about a radian a second. That is what makes
+   it harmless for a joint to find its end stop. It lasts until the power goes off. Nothing is
+   written that outlasts that.
+2. The cameras are placed. Put two or three on stands on different sides of the robot, a little
+   above it, looking down at it, anywhere. Do not measure where. The robot runs every motor to
+   both its ends, which shows each camera what in its picture is robot and what is room. Then it
+   moves one motor at a time, and each camera finds the line that joint turns about. That line is
+   the same line whoever looks at it, and a few of them say where one camera stands from another.
+3. If the cameras see the table or the floor around the robot, that is taken to be level: z is up
+   from it, zero is on it, and it is left out of what the robot sees. With no flat surface in sight
+   the frame is the first camera's, and `take` and `put` have to be told which way is up.
+4. It learns the robot through those cameras.
+
+Where the cameras stand is kept in `cameras.npz` beside you, and read from there the next time. If
+you move a camera, remove the file. To give the file another name: `auto:bench.npz`.
+
+The same in your own code, if you want to choose:
+
+```python
+from lamportos import cameras, servos
+
+def connect():
+    bus = servos.Feetech("/dev/ttyACM0")             # or servos.Dynamixel(...), or servos.Several([...])
+    rig = cameras.Rig([cameras.RealSense(), cameras.Topic("/depth_cam/points")])   # a ROS 2 topic counts
+    rig.place(bus, say=print)                        # or rig.load("cameras.npz")
+    return cameras.Joined(bus, rig)
+```
+
+### Servos behind a ROS 2 controller
+
+Some robots keep their servos behind a board and a controller node, and the bus cannot be got at.
+If the controller takes `servo_controller_msgs/ServosPosition` on a topic and reports a
+`ServoStateList` on another, `lamportos.bridged.Servos` is the motors, through rosbridge. Nothing of
+ROS is needed on your computer. `examples/behind_ros.py` is all of it:
+
+```python
+from lamportos import bridged, plugged
+
+def connect():
+    motors = bridged.Servos("ws://192.168.1.50:9090", ids=[19, 20, 21, 22])
+    return plugged.connect("cameras.npz", say=print, motors=motors)
+```
+
+A controller like that has no torque limit to turn down. So a move is sent as many small ones, at
+about a radian a second, and a servo that falls behind where it was sent is taken to have run into
+something and is told to stay where it got to. That is rougher than a quarter of the torque: the
+servo pushes as hard as it can for a few tenths of a second first. Start with one limb, on a robot
+that cannot fall, and give `limits={id: (lowest, highest)}` for any servo whose safe range you
+know.
+
+### What has been checked
+
+The bytes on the wire against the examples in both makers' manuals
+and against stand-in servos (`tests/test_servos.py`). The messages to a controller against a
+stand-in for rosbridge (`tests/test_bridged.py`). The placing of cameras on simulated robots
+against where the simulator put them (`bench/tripods.py`, numbers in the README). The whole way
+from `find` to a learned robot with a simulated arm behind the stand-ins (`tests/test_plugged.py`).
+
+What has not: any of it on a servo, a controller or a camera. The first time, keep a hand on the
+power switch.
+
+What it does not do:
+
+- A camera on the robot itself. The cameras have to stand still.
+- Servos that are not in a position mode, other makes, or other controllers. Write the four calls
+  below for those.
+- Close-ups. A camera on a stand cannot move in. A finger is as many pixels as it is from there,
+  and the skeleton of a small hand has to be made from those. On the simulated Panda, seen from
+  1.6 m, the second of two fingers on one motor is not found. Put the cameras as near as they
+  still see the whole robot.
+
 ## The four calls
 
-Write one class. It does not have to inherit from anything.
+Anything else is one class. It does not have to inherit from anything.
 
 ```python
 import numpy as np
@@ -66,12 +154,15 @@ Speed is yours to choose. Slow is fine. The count of looks and moves does not de
 
 With `centre` and `radius` given, return only the points inside that ball. If you can also make
 them denser there, by moving a camera in or by averaging more frames, small parts come out better.
-If you cannot, cropping what you have is enough to start with.
+If you cannot, cropping what you have is enough to start with, and say so: give the class
+`still = True`. Learning then does not take a strip that one part hid on another for a second
+part on the same motor, and a look at the end of a reach may only nudge. `Rig` says it for you.
 
 More than one camera is better than one. A part that turns away from a single camera cannot be
 followed. The simulated rig looks from twenty sides at once, which nobody has. Two or three real ones, placed so
 that every part is seen by at least one in any pose, is the thing to try first. They have to be
-registered to each other: one frame, to a few millimetres.
+registered to each other: one frame, to a few millimetres. `lamportos.cameras.Rig` does that from
+the robot's own motion, as above, and can be used with motors of your own.
 
 Clear the space. Whatever the cameras see during learning that is not the robot is taken to be
 part of its base. That is the right answer for the table it is bolted to and the wrong one for a
