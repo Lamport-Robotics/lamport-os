@@ -42,7 +42,7 @@ CAMERAS = {"stereo": STEREO, "handheld": HANDHELD}
 
 
 class SimBody:
-    def __init__(self, model, seed=0, cameras=20, pixels=256, noise=0.001, key="home", things=0, camera=None, tied=False):
+    def __init__(self, model, seed=0, cameras=20, pixels=256, noise=0.001, key="home", things=0, camera=None, tied=True):
         self._m = _load(model, things, key)
         m, self._d = self._m, mujoco.MjData(self._m)
         d, rng = self._d, np.random.default_rng(seed)
@@ -92,6 +92,15 @@ class SimBody:
         # what the cameras can see: the visual geoms if the model separates them
         vis = (m.geom_contype == 0) & (m.geom_conaffinity == 0)
         groups = set(m.geom_group[vis]) if vis.any() and not vis.all() else set(m.geom_group)
+        # Some models give most parts a shape to look at and a shape to collide with, and a few
+        # parts just one shape for both. Those parts are there to be seen as well: a viewer draws them.
+        alpha = m.geom_rgba[:, 3].copy()
+        if m.nmat:
+            alpha[m.geom_matid >= 0] = m.mat_rgba[m.geom_matid[m.geom_matid >= 0], 3]
+        for b in range(1, m.nbody):
+            mine = np.flatnonzero(m.geom_bodyid == b)
+            if len(mine) and not np.isin(m.geom_group[mine], list(groups)).any():
+                m.geom_group[mine[(m.geom_group[mine] <= 2) & (alpha[mine] > 0)]] = min(groups)
         self._groups = np.array([g in groups for g in range(6)], np.uint8)
         self._whole = _ball(m, d)
         self.things = int(m.nmocap)  # loose things parked out of sight until a bench puts them somewhere
