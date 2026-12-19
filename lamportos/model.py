@@ -95,6 +95,20 @@ class Model:
         """The motors that move a link, base first, each once."""
         return list(dict.fromkeys(int(self.drive[j]) for j in self.chain(link)))
 
+    def _lead(self, motors) -> list:
+        """For each motor, the joint whose numbers stand for it: its own, or the first part it moves that was measured.
+
+        A motor can pull on several parts, and the first of them may be one
+        that could not be measured while a later one could. Then that one says
+        what a tick of the motor is worth and how far it goes.
+        """
+        out = []
+        for d in motors:
+            if self.per_tick[d] == 0:
+                d = next((int(j) for j in np.flatnonzero(self.drive == d) if self.per_tick[j] != 0), d)
+            out.append(int(d))
+        return out
+
     def wire(self, body):
         """A robot as the model counts it: a place for every joint, where the robot has one for every motor."""
         return body if body is None or body.motors == len(self.drive) else _Wired(body, self.drive)
@@ -244,27 +258,33 @@ class Model:
         start = self.home.copy() if start is None else np.asarray(start, float).copy()
         links = self.chain(link)
         chain = self.motors(link)  # what there is to solve for: one number a motor
+        lead = self._lead(chain)
         gear = links
         if chain != links:
             share = np.zeros((len(links), len(chain)))
             for i, j in enumerate(links):
-                share[i, chain.index(int(self.drive[j]))] = self.per_tick[j] / self.per_tick[self.drive[j]]
+                k = chain.index(int(self.drive[j]))
+                share[i, k] = self.per_tick[j] / (self.per_tick[lead[k]] or 1.0)
             gear = (links, share)
         point, target = np.asarray(point, float), np.asarray(target, float)
         if turn is not None:
             turn = tuple(np.asarray(t, float) for t in turn) if isinstance(turn, tuple) else np.asarray(turn, float)
         aim = (target, None, 0.0) if turn is None else (target, turn, self.arm(link, point))
-        unit = self.per_tick[chain]
-        lo, hi = np.ceil(self.lo[chain]) * unit, np.floor(self.hi[chain]) * unit
+        unit = np.where(self.per_tick[lead] == 0, 1.0, self.per_tick[lead])  # a motor nothing was measured on has no travel, and stays
+        lo, hi = np.ceil(self.lo[lead]) * unit, np.floor(self.hi[lead]) * unit
         begin = np.clip((start[chain] - self.home[chain]) * unit, lo, hi)
         rng, found = np.random.default_rng(seed), []
         for k in range(tries):
             amount = self._descend(gear, point, aim[0], begin if k == 0 else rng.uniform(lo, hi), lo, hi, *aim[1:])
-            ticks = np.clip(np.round(amount / unit), np.ceil(self.lo[chain]), np.floor(self.hi[chain]))
+            ticks = np.clip(np.round(amount / unit), np.ceil(self.lo[lead]), np.floor(self.hi[lead]))
             ticks, miss = self._whole(gear, chain, point, aim, ticks)
+            if not (np.isfinite(ticks).all() and np.isfinite(miss)):
+                continue
             travel = float((np.abs(ticks * unit - begin) / np.maximum(hi - lo, 1e-9)).sum())
             if not any(np.abs((ticks - other) * unit).max() < 0.05 for other, _, _ in found):
                 found.append((ticks, miss, travel))
+        if not found:  # nothing the solver gave can be sent to a motor: staying put is the one way left, and it says how far off that is
+            return [(start, float(np.linalg.norm(self.where(link, point, start) - target)))]
         close = 1.5 * min(miss for _, miss, _ in found) + 1e-5
         found.sort(key=lambda f: (f[1] > close, f[2] if f[1] <= close else f[1]))
         out = []
@@ -276,8 +296,9 @@ class Model:
 
     def _whole(self, gear, chain, point, aim, ticks):
         """Motors take whole ticks. Nudge each one a tick either way while that brings the part closer."""
-        unit = self.per_tick[chain]
-        lo, hi = np.ceil(self.lo[chain]), np.floor(self.hi[chain])
+        lead = self._lead(chain)
+        unit = np.where(self.per_tick[lead] == 0, 1.0, self.per_tick[lead])
+        lo, hi = np.ceil(self.lo[lead]), np.floor(self.hi[lead])
         miss = lambda t: float(np.linalg.norm(self._miss(gear, t * unit, point, *aim)[0]))
         best = miss(ticks)
         for _ in range(4):

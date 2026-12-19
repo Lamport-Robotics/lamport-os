@@ -54,6 +54,32 @@ def test_motors_get_whole_ticks_inside_their_travel(arm):
         assert (move >= model.lo - 1e-9).all() and (move <= model.hi + 1e-9).all()
 
 
+def test_a_motor_is_counted_by_the_part_it_was_measured_on(arm, tmp_path):
+    body, model = arm
+    link, point = model.tips()[0]
+    target = model.where(link, point, next(poses(model, model.chain(link), 1, 5)))
+    model.save(tmp_path / "arm.npz")
+    odd = Model.load(tmp_path / "arm.npz")
+    first, n = odd.chain(link)[0], len(odd.drive)
+    # one motor pulling on two parts, and the part of its own never measured: the other one stands in for it
+    for name in ("known", "hinge", "axis", "point", "per_tick", "lo", "hi", "parent", "drive", "home", "firm", "fine"):
+        was = np.asarray(getattr(odd, name))
+        if was.ndim and len(was) == n:
+            setattr(odd, name, np.concatenate([was, was[first : first + 1]]))
+    odd.drive[n], odd.per_tick[first], odd.known[first] = first, 0.0, False
+    odd.lo[first] = odd.hi[first] = 0
+    odd.parent[odd.parent == first] = n
+    odd.link[odd.link == first] = n
+    odd._sort()
+    assert odd._lead([first]) == [n]
+    ticks, miss = odd.ways(n if link == first else link, point, target)[0]
+    assert np.isfinite(ticks).all() and miss < 1e-3 and ticks[first] != odd.home[first]
+    # with nothing to count that motor by it has no travel: it stays, and the miss says how far off that leaves the limb
+    odd.per_tick[n] = 0.0
+    ticks, miss = odd.ways(n if link == first else link, point, target)[0]
+    assert np.isfinite(ticks).all() and np.isfinite(miss) and ticks[first] == odd.home[first]
+
+
 def test_a_saved_model_comes_back_the_same(arm, tmp_path):
     body, model = arm
     model.save(tmp_path / "arm.npz")
