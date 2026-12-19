@@ -33,7 +33,7 @@ class Robot:
         self.body, self.model = body, model
         self.hands = hands(model)
         self.limbs, fingers = [], set()
-        self.holding = set()  # names of the limbs whose hand shut on something
+        self.holding = {}  # the limbs whose hand shut on something, by name: where in the hand the thing sits, off the spot the fingers meet at
         for h in self.hands:
             if h.palm >= 0:  # a hand on the end of something: the spot between its fingers is what gets moved about
                 self.limbs.append(Limb(f"hand{len(self.limbs)}", h.palm, h.centre, model.chain(h.palm), h))
@@ -69,7 +69,7 @@ class Robot:
 
     def describe(self) -> dict:
         """The body in plain numbers, for a brain that has never seen it."""
-        m, ticks = self.model, self.body.read()
+        m, ticks = self.model, self.model.home if self.body is None else self.body.read()  # with no body to ask: as it was when it was learned
         unit = np.abs(m.per_tick)
         joints = [
             dict(
@@ -170,8 +170,44 @@ class Robot:
             turn = spin(np.asarray(rot, float) / angle, np.zeros(3), angle)[:3, :3] @ R
         elif hold or rot is not None:
             turn = R
-        ticks, _ = self.model.ways(limb.link, limb.point, at + np.asarray(by, float), here, tries=1, turn=turn)[0]
-        return go(self.body, self.model, ticks, fine=0.02, halt=True)
+        return self._to(limb, at + np.asarray(by, float), turn, loose=rot is None)
+
+    def _to(self, limb: Limb, to, turn, loose=True) -> bool:
+        """Straight to a place close by, turned a given way. Says whether it got there."""
+        here = self.body.read()
+        ticks, miss = self.model.ways(limb.link, limb.point, to, here, tries=1, turn=turn)[0]
+        if miss > 5e-4 and turn is not None and limb.hand and loose:
+            # it cannot keep the whole of the way it is turned and get there. Keep where the hand points
+            # and let it turn about that
+            along = turn @ limb.hand.along if not isinstance(turn, tuple) else turn[1]
+            ticks, miss = self.model.ways(limb.link, limb.point, to, here, tries=1, turn=(limb.hand.along, along))[0]
+        return go(self.body, self.model, ticks, fine=0.02, halt=True) and miss < 2e-3
+
+    def _line(self, limb: Limb, top, bottom, turn):
+        """Motor positions for a straight move from one place to another that the joints can follow all the way.
+
+        Worked out from the far end back, for every way the limb could be at
+        that end, until one is found that can be backed out of without a jump.
+        """
+        here, m = self.body.read(), self.model
+        steps = max(2, int(np.ceil(np.linalg.norm(top - bottom) / 0.01)))
+        for ticks, miss in m.ways(limb.link, limb.point, bottom, here, tries=12, turn=turn):
+            line = [ticks] if miss < 5e-4 else []
+            for s in range(1, steps + 1):
+                if not line:
+                    break
+                ticks, miss = m.ways(limb.link, limb.point, bottom + (top - bottom) * s / steps, line[-1], tries=1, turn=turn)[0]
+                line = line + [ticks] if miss < 5e-4 and np.abs((ticks - line[-1]) * m.per_tick).max() < 0.3 else []
+            if line:
+                return line[::-1]
+        return None
+
+    def _over(self, limb: Limb, at, down: float, up) -> bool:
+        """Get a hand over a place, pointing down, the way it will be able to come straight down from."""
+        turn = (limb.hand.along, -up)
+        line = self._line(limb, at, at - down * up, turn)
+        skip = 1.5 * limb.hand.width if limb.name in self.holding else 0.0
+        return reach(self.body, self.model, limb.link, limb.point, at, turn=turn, looks=1, skip=skip, poses=line and [line[0]]).arrived
 
     def close(self, limb, shut=1.0) -> dict:
         """Shut a hand, or open it with 0. The fingers stop on whatever is between them."""
@@ -179,29 +215,52 @@ class Robot:
         ticks[h.joints] = np.round(h.open + float(np.clip(shut, 0, 1)) * (h.shut - h.open))
         go(self.body, self.model, ticks, fine=0.02)
         got = self.grip(limb)
-        (self.holding.add if shut > 0 and got < shut - 0.05 else self.holding.discard)(self.limb(limb).name)
+        if shut > 0 and got < shut - 0.05:
+            self.holding.setdefault(self.limb(limb).name, np.zeros(3))
+        else:
+            self.holding.pop(self.limb(limb).name, None)
         return dict(shut=got, stopped_early=bool(got < shut - 0.05))
 
-    def take(self, limb, at, up=(0, 0, 1), clear=0.08, deep=0.015) -> bool:
+    def take(self, limb, at, wide=0.0, up=(0, 0, 1), clear=0.08, deep=0.015) -> bool:
         """Close a hand on the thing whose top is at a place: over it, straight down, shut, back up.
 
-        up is which way is up in the camera frame. Says whether the hand
-        stopped on something before it was shut, which is all it can know.
+        wide is how wide the thing is there, up which way is up in the camera
+        frame. Says whether the hand stopped on something before it was shut,
+        which is all it can know.
         """
         limb, at, up = self.limb(limb), np.asarray(at, float), _unit(up)
+        hand = limb.hand
         self.close(limb, 0)
-        if not self.reach(limb, at + clear * up, point_along=-up).arrived:
+        if not self._over(limb, at + clear * up, clear + deep, up):
             return False
-        self._lower(limb, clear + deep, up)
+        if len(hand.fingers) == 1:
+            # One jaw moves and the other is part of the hand, and where they meet is on that one.
+            # Come down with it beside the thing, then move over until it touches.
+            side = self.where(limb)[1] @ hand.across  # from the jaw that moves to the one that does not
+            side = _unit(side - (side @ up) * up)
+            self._lower(limb, -(wide / 2 + 0.008), side)
+            self._lower(limb, clear + deep, up)
+            self._lower(limb, wide + 0.03, side, step=0.002)
+        else:
+            self._lower(limb, clear + deep, up)
         held = self.close(limb, 1)["stopped_early"]
+        if held:  # where the thing sits in the hand, as the hand would say it: needed again to put it down in the right place
+            here, R = self.where(limb)
+            off = at - here
+            self.holding[limb.name] = R.T @ (off - (off @ up) * up)
         self._lower(limb, -clear, up)
         return held
 
     def put(self, limb, at, up=(0, 0, 1), clear=0.08) -> bool:
         """Set down what a hand holds: over the place, down until something stops it, open, back up."""
         limb, at, up = self.limb(limb), np.asarray(at, float), _unit(up)
-        if not self.reach(limb, at + clear * up, point_along=-up).arrived:
+        if not self._over(limb, at + clear * up, clear, up):
             return False
+        here, R = self.where(limb)
+        off = R @ self.holding.get(limb.name, np.zeros(3))
+        off -= (off @ up) * up
+        if np.linalg.norm(off) > 1e-3:  # it is the thing that goes over the place, not the hand
+            self._to(limb, here - off, R)
         self._lower(limb, 1.5 * clear, up, step=0.004)
         self.close(limb, 0)
         self._lower(limb, -clear, up)
@@ -209,11 +268,11 @@ class Robot:
 
     def _lower(self, limb: Limb, by: float, up, step=0.01) -> None:
         """Straight down by so much, or up with less than nothing, in small moves, until something stops it."""
-        left = abs(by)
-        while left > 1e-6:
-            if not self.nudge(limb, -np.sign(by) * min(step, left) * up, hold=True):
+        start, R = self.where(limb)
+        for k in range(1, int(np.ceil(abs(by) / step)) + 1):
+            # each stop is counted from where it began, so being a little off at one is not carried into the next
+            if not self._to(limb, start - np.sign(by) * min(k * step, abs(by)) * up, R):
                 break
-            left -= step
 
     def move(self, joints) -> bool:
         """Send joints to values in radians or metres: all of them as a list, or some as {id: value}."""
@@ -253,7 +312,7 @@ class Robot:
             if len(pts) >= 12:
                 high = pts[pts[:, 2] > pts[:, 2].max() - 3 * m.grain]  # with z up, the top of it: where a hand from above would go
                 peak = np.r_[(high[:, :2].min(0) + high[:, :2].max(0)) / 2, pts[:, 2].max()]
-                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), points=len(pts)))
+                out.append(dict(centre=_round((pts.min(0) + pts.max(0)) / 2), size=_round(np.ptp(pts, 0)), top=_round(peak), top_wide=_round(float(np.ptp(high[:, :2], 0).max())), points=len(pts)))
         return sorted(out, key=lambda t: -t["points"])
 
 

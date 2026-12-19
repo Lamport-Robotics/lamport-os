@@ -126,7 +126,8 @@ def _meet(model: Model, a: int, pa, b: int, pb, joints: list):
         frames = model.frames(ticks)
         A, B = apply(frames[a], pa), apply(frames[b], pb)
         dist, at = cKDTree(B).query(A)
-        k = int(np.argmin(dist))
+        # not the very nearest point: a few of them are filed under the wrong part and go nowhere
+        k = int(np.argsort(dist)[len(dist) // 20])
         return float(dist[k]), k, int(at[k])
 
     def sweep(off, better, rounds):

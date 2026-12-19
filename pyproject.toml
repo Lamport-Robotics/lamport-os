@@ -1,7 +1,7 @@
 [project]
 name = "lamportos"
-version = "0.0.1"
-description = "A robot learns its own body by moving and watching"
+version = "0.1.0"
+description = "A robot learns its own body by moving and watching, and any brain can drive it an hour later"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -10,6 +10,9 @@ dependencies = ["mujoco>=4.2", "numpy>=2", "scipy>=1.13"]
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
 bench = ["matplotlib"]
+
+[project.scripts]
+lamportos = "lamportos.__main__:main"
 
 [build-system]
 requires = ["hatchling"]

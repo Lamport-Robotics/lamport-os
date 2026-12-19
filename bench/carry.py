@@ -82,7 +82,7 @@ def carry(xml, model: Model, seed=0, say=None):
         return dict(scene=True, saw=False)
     found = float(np.linalg.norm(np.array(near["top"]) - sc["top"]))
     say(f"sees {len(seen)} things, the can's top {found * 1e3:.1f} mm from where it is")
-    took = bot.take(limb, near["top"])
+    took = bot.take(limb, near["top"], near["top_wide"])
     held = 2 in body.held()
     say(f"took it: hand says {took}, really held {held}")
     put = bot.put(limb, sc["goal"]) if took else False

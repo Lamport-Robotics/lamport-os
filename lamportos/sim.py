@@ -21,6 +21,7 @@ import numpy as np
 
 HINGE, SLIDE = int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)
 FINE = 0.002  # radians between a servo's checks for contact, a tenth of that in metres for a slider
+TOUCH = 0.003  # metres: a part that has stopped this close to a thing is pressing on it. Nothing here is pushed that last bit
 
 # Stereo depth cameras. These are assumptions, set to what the common small ones are
 # sold as, not measurements of any one of them:
@@ -78,7 +79,8 @@ class SimBody:
         loose = [b for b in range(m.nbody) if m.body_mocapid[b] >= 0]
         self._thing = sorted(loose, key=lambda b: m.body_mocapid[b])  # the body of each thing
         self._solid = [g for g in range(m.ngeom) if m.body_mocapid[m.geom_bodyid[g]] < 0 and (m.geom_contype[g] or m.geom_conaffinity[g])]
-        self._held = {}  # thing -> (the part that carries it, where it sits on that part)
+        self._held = {}  # thing -> (the part that carries it, where it sits on that part, the other part, where that is from the first)
+        self._loose = []  # things let go of during a move, to come down when it is over
         self.floor = None  # with a height here, a thing that is let go comes down to it if nothing else is under it
         self._cameras, self._pixels, self._noise = cameras, pixels, noise
         self._camera = camera  # None for the plain one, or a dict like STEREO
@@ -135,6 +137,9 @@ class SimBody:
         bumped = self._carry()
         mujoco.mj_collision(m, d)
         new = self._contacts() - self._touching
+        if self._held:  # what holds a thing touches it, and that is not news
+            grip = {frozenset((self._thing[i], part)) for i, h in self._held.items() for part in (h[0], h[2])}
+            new = {pair for pair in new if frozenset(int(m.geom_bodyid[g]) for g in pair) not in grip}
         if not new and not bumped:
             return None
         return bool(bumped or any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair))
@@ -193,8 +198,13 @@ class SimBody:
         """Take the held things along. Says whether one of them ran into another thing on the way."""
         if not self._held:
             return False
-        for i, (part, seat) in self._held.items():
-            self._set(i, self._pose(part) @ seat)
+        for i, (part, seat, other, grip) in list(self._held.items()):
+            # the two parts that hold it have moved against each other: they are letting go, and it stays behind
+            if np.abs(np.linalg.inv(self._pose(part)) @ self._pose(other) - grip)[:3].max() > 2e-4:
+                del self._held[i]
+                self._loose.append(i)
+            else:
+                self._set(i, self._pose(part) @ seat)
         mujoco.mj_kinematics(self._m, self._d)
         return any(self._apart(self._thing[i], self._thing[k]) < -1e-3 for i in self._held for k in range(self.things) if k != i)
 
@@ -205,14 +215,14 @@ class SimBody:
         for mine in range(m.body_geomadr[self._thing[i]], m.body_geomadr[self._thing[i]] + m.body_geomnum[self._thing[i]]):
             for g in self._solid:
                 dist = mujoco.mj_geomDistance(m, d, g, mine, 0.01, pair)
-                if dist < 1.5e-3:
+                if dist < TOUCH:
                     # which way the part presses: out of its own surface, towards the thing
                     way = (pair[3:] - pair[:3]) / dist if abs(dist) > 1e-6 else centre - pair[:3]
                     sides.append((int(m.geom_bodyid[g]), way / max(np.linalg.norm(way), 1e-9)))
         for k, (a, u) in enumerate(sides):
             for b, v in sides[k + 1 :]:
                 if a != b and u @ v < -0.5:
-                    return a
+                    return a, b
         return None
 
     def _grasp(self) -> None:
@@ -221,12 +231,17 @@ class SimBody:
         for i in range(self.things):
             if d.mocap_pos[i][0] > 500:  # parked
                 continue
-            part = self._pinched(i)
-            if part is not None and i not in self._held:
-                self._held[i] = (part, np.linalg.inv(self._pose(part)) @ self._pose(self._thing[i]))
-            elif part is None and i in self._held:
+            parts = self._pinched(i)
+            if parts and i not in self._held:
+                back = np.linalg.inv(self._pose(parts[0]))
+                self._held[i] = (parts[0], back @ self._pose(self._thing[i]), parts[1], back @ self._pose(parts[1]))
+            elif not parts and i in self._held:
                 del self._held[i]
+                self._loose.append(i)
+        for i in self._loose:
+            if i not in self._held:
                 self._drop(i)
+        self._loose = []
 
     def _drop(self, i) -> None:
         m, d, body = self._m, self._d, self._thing[i]
@@ -260,7 +275,7 @@ class SimBody:
     def reset(self) -> None:
         """Scoring only. Put every joint back where it started, the way a person would by hand."""
         self._d.qpos[self._adr] = self._home
-        self._held = {}
+        self._held, self._loose = {}, []
         mujoco.mj_forward(self._m, self._d)
 
     def scatter(self, places) -> None:

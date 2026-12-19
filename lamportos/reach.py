@@ -34,7 +34,7 @@ class Reach:
     things: int = 0  # points the cameras saw around the way that were not the robot
 
 
-def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2, each=None, skip=0.0) -> Reach:
+def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2, each=None, skip=0.0, poses=None) -> Reach:
     """Bring a point that rides on a link to a target.
 
     point is given as it lay in the start pose, target in the frame the
@@ -44,11 +44,12 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
     each, if given, hears "step" at every stop along a move, "blind" once
     the first move is over and "look" after a correction. skip is for a hand
     with something in it: what is seen within that many metres of the point
-    is taken along, not gone around.
+    is taken along, not gone around. poses, if given, are the motor
+    positions to end up in, for whoever has already chosen them.
     """
     each = each or (lambda *_: None)
     target = np.asarray(target, float)
-    way, blocked, arrived, things = _get_there(body, model, link, point, target, turn, each, skip)
+    way, blocked, arrived, things = _get_there(body, model, link, point, target, turn, each, skip, poses)
     each("blind")
     out = Reach(body.read(), way[1], blocked=blocked, arrived=arrived, things=things)
     if not arrived:
@@ -94,23 +95,24 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
     return out
 
 
-def _get_there(body: Body, model: Model, link: int, point, target, turn, each, skip=0.0):
+def _get_there(body: Body, model: Model, link: int, point, target, turn, each, skip=0.0, poses=None):
     """The first move: a way that puts the point on the target and that the limb can actually take.
 
     Returns the way, how often the limb was stopped, whether it arrived, and how much was seen in the way.
     """
     start = body.read()
-    ways = _ways(model, link, point, target, start, turn)
+    chosen = [(np.asarray(p, float), float(np.linalg.norm(model.where(link, point, p) - target))) for p in poses or []]
+    ways = chosen or _ways(model, link, point, target, start, turn)
     # look at where the limb is about to move: whatever is there and is not the robot has to be gone around
     things = look_out(body, model, link, start, [w[0] for w in ways])
     if skip and len(things):
         things = things[np.linalg.norm(things - model.where(link, point, start), axis=1) > skip]
     if not len(things):
-        return (*_push(body, model, link, point, target, turn, each), True, 0)
+        return (*_push(body, model, link, point, target, turn, each, chosen), True, 0)
     room = Room(model, link, start, things)
     # With things about, which way to end up matters more than which is shortest. Look at every way the
     # limb could hold the point there, and aim for the ones that leave it the most room.
-    ways = _ways(model, link, point, target, start, turn, tries=64, most=64)
+    ways = chosen or _ways(model, link, point, target, start, turn, tries=64, most=64)
     room_at = [room.gap(w[0]) for w in ways]
     order = sorted(range(len(ways)), key=lambda k: -min(room_at[k], 2 * AIR))  # enough room is enough: past that, the solver's order
     goals = [ways[k] for k in order if room.clear(ways[k][0])][:8]
@@ -151,7 +153,7 @@ def _ways(model: Model, link: int, point, target, here, turn, tries=16, most=12)
     return ([w for w in ways if w[1] <= close] + rest)[:most]
 
 
-def _push(body: Body, model: Model, link: int, point, target, turn, each):
+def _push(body: Body, model: Model, link: int, point, target, turn, each, chosen=None):
     """With nothing around but the robot itself: try every way, all joints together and one at a time.
 
     What stops the limb here is the robot, and the model knows that surface
@@ -166,7 +168,7 @@ def _push(body: Body, model: Model, link: int, point, target, turn, each):
             orders.append(order)
     for _ in range(2):
         here = body.read()
-        ways = _ways(model, link, point, target, here, turn)
+        ways = list(chosen) if chosen else _ways(model, link, point, target, here, turn)
         # try first the ways the model expects to pass clear of the robot itself
         gap = model.gaps(link, here)
         ways.sort(key=lambda w: min(gap(here + (w[0] - here) * f) for f in (1 / 3, 2 / 3, 1)) < 2 * model.grain)
@@ -177,7 +179,7 @@ def _push(body: Body, model: Model, link: int, point, target, turn, each):
             If none of them is, look for more ways before trying the joints one at a time."""
             yield from ((w, None) for w in ways)
             known = [w[0] for w in ways]
-            for w in _ways(model, link, point, target, here, turn, tries=64, most=64):
+            for w in [] if chosen else _ways(model, link, point, target, here, turn, tries=64, most=64):
                 if not any(np.array_equal(w[0], k) for k in known):
                     yield w, None
             yield from ((w, o) for w in ways[:8] for o in orders[1:])
