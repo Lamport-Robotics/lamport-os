@@ -130,10 +130,17 @@ class _Eyes:
         # came, a different distance each time, and return from there.
         back = lambda: (np.abs(self.body.read() - want) <= np.maximum(2, 0.02 * np.abs(was - want))).all()
         top.caught += not back()
-        for share in (0, 0.5, 0.25, 0.75, 1, 0.4, 0.6, 0.9, 0.3):
+        for nth, share in enumerate((0, 0.5, 0.25, 0.75, 1, 0.4, 0.6, 0.9, 0.3)):
             if back():
                 break
             self.body.command(np.round(want + share * (top.out - want)))
+            # All going home at once, the part that is in another's way stays in its way. One at a
+            # time, in one order or the other, whichever has to clear out first gets to.
+            now = self.body.read()
+            for motor in np.flatnonzero(np.abs(now - want) > 0.5)[:: 1 if nth % 2 == 0 else -1]:
+                now[motor] = want[motor]
+                self.body.command(now)
+                now = self.body.read()
             self.body.command(want)
         top.astray += not back()
         return self.body.read() - self.top.home
@@ -572,6 +579,8 @@ def _grow(eyes: _Eyes, motor: int, sign: int):
         looks.append((got, tree))
         if stuck:
             break
+        if found and not found["slides"] and screw(found["T"])[0] > 1.2:
+            break  # nothing is measured better by turning it further, and past half a turn it reads as the other way round
         step *= 2
     eyes.go({})
     if found and found["big"] and _holds(eyes, motor, found):

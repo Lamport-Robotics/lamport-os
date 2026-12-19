@@ -53,7 +53,7 @@ def test_the_body_gives_nothing_away():
 
 
 class Catching:
-    """A body where one motor stops short on its way home, the first few times it comes back."""
+    """A body where one motor is caught a little way from home, the first few times it is sent there."""
 
     def __init__(self, body, motor, times):
         self.body, self.motor, self.times, self.home = body, motor, times, body.read()
@@ -64,7 +64,7 @@ class Catching:
         out = was[self.motor] - self.home[self.motor]
         if self.times and np.array_equal(ticks, self.home) and abs(out) > 2:
             self.times -= 1
-            ticks[self.motor] += np.round(0.3 * out)
+            ticks[self.motor] += np.sign(out) * 30
         self.body.command(ticks)
 
 

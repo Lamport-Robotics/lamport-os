@@ -67,6 +67,11 @@ class SimBody:
         lim = m.jnt_limited[self._jnt].astype(bool)
         self._lo = np.where(lim, m.jnt_range[self._jnt, 0], self._home - free)
         self._hi = np.where(lim, m.jnt_range[self._jnt, 1], self._home + free)
+        inside = np.clip(self._home, self._lo, self._hi)
+        if np.any(inside != self._home):  # a model can be saved a hair past one of its own stops. A joint cannot be
+            self._home = inside
+            d.qpos[self._adr] = inside
+            mujoco.mj_forward(m, d)
         self._touching = self._contacts()
         self.knocks = {"own": 0, "things": 0}  # bench only: how often a servo was stopped, and by what
 
