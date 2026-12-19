@@ -247,8 +247,12 @@ class SimBody:
         m, d, body = self._m, self._d, self._thing[i]
         others = [self._thing[k] for k in range(self.things) if k != i]
 
+        def lowest(g) -> float:
+            turn, box = d.geom_xmat[g].reshape(3, 3), m.geom_aabb[g]
+            return float((d.geom_xpos[g] + turn @ box[:3])[2] - np.abs(turn[2]) @ box[3:])
+
         def rests() -> bool:
-            low = min(d.geom_xpos[g][2] - m.geom_rbound[g] for g in range(m.body_geomadr[body], m.body_geomadr[body] + m.body_geomnum[body]))
+            low = min(lowest(g) for g in range(m.body_geomadr[body], m.body_geomadr[body] + m.body_geomnum[body]))
             return (self.floor is not None and low <= self.floor) or any(self._apart(body, o) < 5e-4 for o in others)
 
         for step in (5e-3, 5e-4):

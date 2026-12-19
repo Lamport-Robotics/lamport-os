@@ -183,31 +183,35 @@ class Robot:
             ticks, miss = self.model.ways(limb.link, limb.point, to, here, tries=1, turn=(limb.hand.along, along))[0]
         return go(self.body, self.model, ticks, fine=0.02, halt=True) and miss < 2e-3
 
-    def _line(self, limb: Limb, top, bottom, turn):
-        """Motor positions for a straight move from one place to another that the joints can follow all the way.
+    def _tops(self, limb: Limb, top, bottom, turn) -> list:
+        """Motor positions to be in at one place, from which the limb can go straight to another.
 
-        Worked out from the far end back, for every way the limb could be at
-        that end, until one is found that can be backed out of without a jump.
+        A straight move is only any use if the joints can follow it all the
+        way. So it is worked out from the far end back, for every way the limb
+        could be at that end, and the ones that can be backed out of without
+        a jump are kept: where each of them starts is a good place to begin.
         """
-        here, m = self.body.read(), self.model
+        m, out = self.model, []
+        here = m.home if self.body is None else self.body.read()
         steps = max(2, int(np.ceil(np.linalg.norm(top - bottom) / 0.01)))
         for ticks, miss in m.ways(limb.link, limb.point, bottom, here, tries=12, turn=turn):
-            line = [ticks] if miss < 5e-4 else []
+            ok = miss < 5e-4
             for s in range(1, steps + 1):
-                if not line:
+                if not ok:
                     break
-                ticks, miss = m.ways(limb.link, limb.point, bottom + (top - bottom) * s / steps, line[-1], tries=1, turn=turn)[0]
-                line = line + [ticks] if miss < 5e-4 and np.abs((ticks - line[-1]) * m.per_tick).max() < 0.3 else []
-            if line:
-                return line[::-1]
-        return None
+                last = ticks
+                ticks, miss = m.ways(limb.link, limb.point, bottom + (top - bottom) * s / steps, last, tries=1, turn=turn)[0]
+                ok = miss < 5e-4 and np.abs((ticks - last) * m.per_tick).max() < 0.3
+            if ok:
+                out.append(ticks)
+        return out
 
     def _over(self, limb: Limb, at, down: float, up) -> bool:
         """Get a hand over a place, pointing down, the way it will be able to come straight down from."""
         turn = (limb.hand.along, -up)
-        line = self._line(limb, at, at - down * up, turn)
         skip = 1.5 * limb.hand.width if limb.name in self.holding else 0.0
-        return reach(self.body, self.model, limb.link, limb.point, at, turn=turn, looks=1, skip=skip, poses=line and [line[0]]).arrived
+        tops = self._tops(limb, at, at - down * up, turn)
+        return reach(self.body, self.model, limb.link, limb.point, at, turn=turn, looks=1, skip=skip, poses=tops or None).arrived
 
     def close(self, limb, shut=1.0) -> dict:
         """Shut a hand, or open it with 0. The fingers stop on whatever is between them."""

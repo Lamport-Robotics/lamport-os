@@ -26,6 +26,8 @@ def scene(model: Model, hand, seed=0, most=4000):
     Returns the things, where they go, and where the top of the can is at the start and where it should end up.
     """
     rng, chain = np.random.default_rng(seed), model.chain(hand.palm)
+    planner = Robot(None, model)
+    limb = next(x for x in planner.limbs if x.hand and x.hand.palm == hand.palm)
     # how far the fingers stick out past the spot they close on
     past = 0.0
     for share in np.linspace(0, 1, 5):  # fingers on hinges swing as they close
@@ -48,8 +50,8 @@ def scene(model: Model, hand, seed=0, most=4000):
             continue
         if any(np.linalg.norm((at - s[0])[:2]) < 0.15 for s in spots):
             continue
-        # the hand has to get there pointing down, and to a hand's height above it
-        if any(model.ways(hand.palm, hand.centre, at + [0, 0, h], turn=(hand.along, DOWN), tries=6)[0][1] > 5e-4 for h in (0, 0.09)):
+        # the hand has to be able to come straight down on it from a hand's height above, pointing down
+        if not planner._tops(limb, at + [0, 0, 0.09], at, (hand.along, DOWN)):
             continue
         spots.append((at, top, shelf))
         if len(spots) == 2:
