@@ -73,6 +73,8 @@ def test_a_finger_that_is_in_what_it_holds_can_still_let_go():
     assert body._depths()
     to(l=0.001)  # it is still not let any deeper
     assert np.abs(body.read() - deep).max() <= 1
+    to(l=-0.001, r=-0.001)  # but out it can go, by as little as it likes
+    assert (deep - body.read())[[left, right]].min() > 0.0005 * body._per[[left, right]].min()
     to(l=-0.04, r=-0.04)
     assert body.held() == []
     assert (shut - body.read())[[left, right]].min() > 100  # both came off
