@@ -42,7 +42,7 @@ CAMERAS = {"stereo": STEREO, "handheld": HANDHELD}
 
 
 class SimBody:
-    def __init__(self, model, seed=0, cameras=20, pixels=256, noise=0.001, key="home", things=0, camera=None):
+    def __init__(self, model, seed=0, cameras=20, pixels=256, noise=0.001, key="home", things=0, camera=None, tied=False):
         self._m = _load(model, things, key)
         m, self._d = self._m, mujoco.MjData(self._m)
         d, rng = self._d, np.random.default_rng(seed)
@@ -55,6 +55,10 @@ class SimBody:
         mujoco.mj_forward(m, d)
 
         jnt = [j for j in range(m.njnt) if m.jnt_type[j] in (HINGE, SLIDE)]
+        # With tied, joints the model gears to another joint have no motor of their own, as on the
+        # real robot: one motor, and every part it moves goes with it.
+        follow = {f: v for f, v in (_ties(m) if tied else {}).items() if f in jnt and v[0] in jnt}
+        jnt = [j for j in jnt if j not in follow]
         self._jnt = rng.permutation(np.array(jnt, int))
         self._adr = m.jnt_qposadr[self._jnt]
         self._home = d.qpos[self._adr].copy()
@@ -67,10 +71,20 @@ class SimBody:
         lim = m.jnt_limited[self._jnt].astype(bool)
         self._lo = np.where(lim, m.jnt_range[self._jnt, 0], self._home - free)
         self._hi = np.where(lim, m.jnt_range[self._jnt, 1], self._home + free)
+        slot = {int(j): i for i, j in enumerate(self._jnt)}
+        self._also = []  # for each joint that is led: its place in qpos, the motor that leads it, how far it goes for one of that motor's, where it started, which joint it is
+        for f, (lead, ratio) in follow.items():
+            at = float(d.qpos[m.jnt_qposadr[f]])
+            self._also.append((int(m.jnt_qposadr[f]), slot[lead], ratio, at, f))
+            if m.jnt_limited[f]:  # a motor stops where the first of its parts does
+                ends = self._home[slot[lead]] + (m.jnt_range[f] - at) / ratio
+                self._lo[slot[lead]] = max(self._lo[slot[lead]], ends.min())
+                self._hi[slot[lead]] = min(self._hi[slot[lead]], ends.max())
         inside = np.clip(self._home, self._lo, self._hi)
         if np.any(inside != self._home):  # a model can be saved a hair past one of its own stops. A joint cannot be
             self._home = inside
             d.qpos[self._adr] = inside
+            self._lead()
             mujoco.mj_forward(m, d)
         self._touching = self._contacts()
         self.knocks = {"own": 0, "things": 0}  # bench only: how often a servo was stopped, and by what
@@ -144,10 +158,17 @@ class SimBody:
         mujoco.mj_forward(self._m, d)
         return ok
 
+    def _lead(self) -> None:
+        """Every joint that is geared to a motor goes where the motor is."""
+        q = self._d.qpos
+        for adr, lead, ratio, at, _ in self._also:
+            q[adr] = at + ratio * (q[self._adr[lead]] - self._home[lead])
+
     def _put(self, adr, q):
         """Set some joints. None if nothing new is touching; otherwise whether what is touching is a loose thing."""
         m, d = self._m, self._d
         d.qpos[adr] = q
+        self._lead()
         mujoco.mj_kinematics(m, d)
         bumped = self._carry()
         mujoco.mj_collision(m, d)
@@ -294,6 +315,7 @@ class SimBody:
     def reset(self) -> None:
         """Scoring only. Put every joint back where it started, the way a person would by hand."""
         self._d.qpos[self._adr] = self._home
+        self._lead()
         self._held, self._loose = {}, []
         mujoco.mj_forward(self._m, self._d)
 
@@ -316,6 +338,7 @@ class SimBody:
     def put(self, ticks) -> None:
         """Scoring only. Set the joints by hand, anywhere, between two ticks as well."""
         self._d.qpos[self._adr] = self._home + (np.asarray(ticks, float) - self._zero) / self._per
+        self._lead()
         mujoco.mj_forward(self._m, self._d)
 
     def follow(self, points, turns=False):
@@ -348,10 +371,12 @@ class SimBody:
         m, d = self._m, self._d
         q = d.qpos.copy()
         d.qpos[self._adr] = self._home
+        self._lead()
         mujoco.mj_forward(m, d)
         slot = {int(j): i for i, j in enumerate(self._jnt)}
+        slot.update({f: len(self._jnt) + k for k, (*_, f) in enumerate(self._also)})  # led joints are numbered after the motors
         parent = []
-        for j in self._jnt:
+        for j in list(self._jnt) + [f for *_, f in self._also]:
             b, found = m.jnt_bodyid[j], None
             mine = [x for x in range(m.body_jntadr[b], j) if x in slot]
             if mine:
@@ -362,8 +387,17 @@ class SimBody:
                 up = [x for x in range(a, a + k) if x in slot] if a >= 0 else []
                 found = slot[up[-1]] if up else None
             parent.append(found)
+        n = len(self._jnt)
+        also = [
+            dict(
+                motor=lead, name=m.joint(f).name, hinge=bool(m.jnt_type[f] == HINGE), parent=parent[n + k],
+                axis=d.xaxis[f] * np.sign(self._per[lead] * ratio), point=d.xanchor[f].copy(), per_tick=abs(ratio / self._per[lead]),
+            )
+            for k, (_, lead, ratio, _, f) in enumerate(self._also)
+        ]
         out = dict(
-            parent=parent,
+            also=also,  # what else each motor moves, if the body is tied
+            parent=parent[:n],
             hinge=(m.jnt_type[self._jnt] == HINGE),
             axis=d.xaxis[self._jnt] * np.sign(self._per)[:, None],
             point=d.xanchor[self._jnt].copy(),
@@ -394,6 +428,25 @@ def _ball(m, d):
     lo = (d.geom_xpos[own] - m.geom_rbound[own, None]).min(0)
     hi = (d.geom_xpos[own] + m.geom_rbound[own, None]).max(0)
     return (lo + hi) / 2, np.linalg.norm(hi - lo) / 2
+
+
+def _ties(m) -> dict:
+    """Joints the model gears to another: for each, the joint that leads it and how far it goes for one of the leader's."""
+    pairs = {}
+    for e in range(m.neq):
+        if m.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT and m.eq_active0[e] and m.eq_obj2id[e] >= 0:
+            c = m.eq_data[e]
+            if abs(c[1]) > 1e-9 and np.abs(c[2:5]).max() < 1e-9:  # geared straight: so much of one for so much of the other
+                pairs[int(m.eq_obj1id[e])] = (int(m.eq_obj2id[e]), float(c[1]))
+    out = {}
+    for f in pairs:
+        lead, ratio, seen = f, 1.0, {f}
+        while lead in pairs and pairs[lead][0] not in seen:
+            lead, ratio = pairs[lead][0], ratio * pairs[lead][1]
+            seen.add(lead)
+        if lead not in pairs:  # a ring of joints each led by the next has no motor to start from
+            out[f] = (lead, ratio)
+    return out
 
 
 def _load(model, things, key):
