@@ -79,6 +79,10 @@ def test_tools_do_what_they_say(robot):
     got = call(robot, "put", {"limb": "hand0", "at": at["at"]})
     assert got["put_down"] is False and "take" in got["why"] and np.array_equal(robot.body.read(), was)
     assert "take" in robot.describe()["use"]
+    robot.holding["hand0"] = np.zeros(3)  # with something in the hand, take does not open it to go for another
+    got = call(robot, "take", {"limb": "hand0", "at": at["at"]})
+    assert got["has_hold_of_something"] and "already" in got["why"] and np.array_equal(robot.body.read(), was)
+    assert call(robot, "close", {"limb": "hand0", "shut": 0})["let_go"]
     wide = robot.limbs[0].hand.width
     got = call(robot, "take", {"limb": "hand0", "at": at["at"], "wide": 2 * wide})  # wider than the hand opens: it says so and stays
     assert got["has_hold_of_something"] is False and "opens to" in got["why"] and np.array_equal(robot.body.read(), was)

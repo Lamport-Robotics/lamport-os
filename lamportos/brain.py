@@ -163,9 +163,13 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
         if limb.hand is None:
             return {"error": f"{limb.name} has no hand. describe() lists the limbs that have one."}
         if name == "close":
-            return robot.close(limb, float(a.get("shut", 1.0)))
+            had = limb.name in robot.holding
+            got = robot.close(limb, float(a.get("shut", 1.0)))
+            return dict(got, let_go=True) if had and limb.name not in robot.holding else got
         if name == "take":
             wide = float(a.get("wide", 0.0))
+            if limb.name in robot.holding:  # taking opens the hand first, and that would drop what is in it
+                return {"has_hold_of_something": True, "why": f"{limb.name} already holds something and has not moved. put sets it down, close with shut 0 lets it go"}
             if wide > 1.25 * limb.hand.width:  # with room for what a look gets wrong: no use going there
                 return {"has_hold_of_something": False, "why": f"it is {wide * 1e3:.0f} mm wide there and {limb.name} opens to {limb.hand.width * 1e3:.0f} mm. look says which hands fit a thing"}
             if robot.take(limb, a["at"], float(a.get("wide", 0.0))):
