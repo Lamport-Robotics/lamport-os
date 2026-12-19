@@ -83,22 +83,26 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     if a.what == "find":
-        from .plugged import find
+        from . import cameras, plugged, servos
 
         try:
-            buses, eyes = find()
+            buses = servos.find()
         except ImportError as missing:
+            buses = []
             print(missing)
-            return 1
+        eyes, robots = cameras.find(), plugged.behind()
         for port, kind, baud, ids in buses:
             print(f"{len(ids)} {kind} servos on {port} at {baud} baud, numbered {ids}")
+        for url, ids, felt in robots:
+            print(f"{len(ids)} servos behind a controller at {url}, numbered {ids}" + ("" if felt else ". It only says where they were sent, not where they are"))
+            print("    a controller has no torque to turn down, so auto leaves these alone: put that address and the servos of one limb in examples/behind_ros.py")
         for kind, name in eyes:
             print(f"a {kind.__name__} camera, {name}")
-        if not buses:
-            print("no servo answered on any USB serial port")
+        if not buses and not robots:
+            print("no servo answered on any USB serial port, and no controller on this network")
         if not eyes:
             print("no depth camera that a library on this computer can open")
-        return int(not (buses and eyes))
+        return int(not ((buses or robots) and eyes))
     if a.what == "check":
         bad = 0
         for ok, line in check(connect(a.body)):

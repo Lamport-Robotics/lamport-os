@@ -245,6 +245,55 @@ class Servos:
                     self._news.notify_all()
 
 
+def find(port=9090, wait=0.3, hosts=None) -> list:
+    """Robots on this network whose servos sit behind such a controller: (address, servos that answer, whether they are felt).
+
+    Every address on this computer's own network is tried once on the port
+    rosbridge usually listens on, and whatever answers is asked which
+    servos it has. Nothing is moved.
+    """
+    found = []
+    for host in _listening(_neighbours() if hosts is None else hosts, port, wait):
+        url = f"ws://{host}:{port}"
+        try:
+            servos = Servos(url)
+        except (OSError, TimeoutError, ValueError):
+            continue  # something else lives on that port, or a bridge with no such controller behind it
+        found.append((url, servos.ids, servos.felt))
+        servos.close()
+    return found
+
+
+def _neighbours() -> list:
+    """This computer, and the other 253 addresses of the network it is on."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))  # nothing is sent: this only asks which of our addresses faces outward
+            mine = probe.getsockname()[0]
+        except OSError:
+            return ["127.0.0.1"]
+    net = mine.rsplit(".", 1)[0]
+    return ["127.0.0.1"] + [f"{net}.{k}" for k in range(1, 255) if f"{net}.{k}" != mine]
+
+
+def _listening(hosts, port, wait) -> list:
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    def there(host):
+        try:
+            socket.create_connection((host, port), wait).close()
+            return True
+        except OSError:
+            return False
+
+    hosts = list(hosts)
+    with ThreadPoolExecutor(64) as pool:
+        return [host for host, up in zip(hosts, pool.map(there, hosts), strict=True) if up]
+
+
 def _open(url):
     try:
         from websockets.sync.client import connect

@@ -106,3 +106,14 @@ def test_with_nothing_plugged_in_it_says_so(monkeypatch):
     with pytest.raises(RuntimeError, match="no servo answered"):
         plugged.connect()
     assert main(["find"]) == 1
+
+
+def test_find_names_a_robot_whose_servos_sit_behind_a_controller(monkeypatch, capsys):
+    from lamportos import bridged
+
+    monkeypatch.setattr(servos, "find", lambda: [])
+    monkeypatch.setattr(cameras, "find", lambda: [(Stand, "stand 0")])
+    monkeypatch.setattr(bridged, "find", lambda: [("ws://10.0.0.7:9090", [19, 20, 21, 22], True)])
+    assert main(["find"]) == 0
+    out = capsys.readouterr().out
+    assert "4 servos behind a controller at ws://10.0.0.7:9090, numbered [19, 20, 21, 22]" in out and "auto leaves these alone" in out

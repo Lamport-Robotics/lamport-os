@@ -24,6 +24,16 @@ def find() -> tuple:
     return servos.find(), cameras.find()
 
 
+def behind() -> list:
+    """Robots on this network with their servos behind a controller, as bridged.find() gives them. None if that cannot be asked here."""
+    from . import bridged
+
+    try:
+        return bridged.find()
+    except ImportError:
+        return []
+
+
 def connect(kept="cameras.npz", say=None, motors=None) -> Body:
     """Every servo and every depth camera that answers, as one body.
 

@@ -198,6 +198,17 @@ def test_servos_the_list_names_and_the_board_cannot_find_are_left_out():
     link.close()
 
 
+def test_a_robot_on_the_network_is_found_and_nothing_is_moved(monkeypatch):
+    from lamportos import bridged
+
+    robot = Stops()
+    links = []
+    monkeypatch.setattr(bridged, "_listening", lambda hosts, port, wait: [h for h in hosts if h == "10.0.0.7"])
+    monkeypatch.setattr(bridged, "_open", lambda url: links.append(Controller(robot, [7, 8, 9], ghosts=[24])) or links[-1])
+    assert bridged.find(hosts=["10.0.0.6", "10.0.0.7"]) == [("ws://10.0.0.7:9090", [7, 8, 9], True)]
+    assert not links[0].sent and np.array_equal(robot.at, [500, 500, 500])
+
+
 def test_a_range_that_is_given_is_kept_to():
     robot = Stops()
     link = Controller(robot, [7, 8, 9])
