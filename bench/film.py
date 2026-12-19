@@ -1,7 +1,7 @@
 """Film a learned model sending its limbs to points in space.
 
     python bench/film.py path/to/robot.xml model.npz out.gif [azimuth] [elevation] [reaches per limb] [seed] [things]
-    python bench/film.py path/to/robot.xml model.npz out.gif carry [azimuth] [elevation] [seed]
+    python bench/film.py path/to/robot.xml model.npz out.gif carry [azimuth] [elevation] [seed] [commands a frame]
 
 Every frame is what the cameras see at that moment. The colours are the
 model's: each point takes the colour of the joint the model says carries the
@@ -158,7 +158,9 @@ def carry(path, keep, out, azim=-60, elev=15, seed=0, every=3):
     bot = Robot(body, model)
     film = Film(bot.body, model, azim, elev)  # the body as the model reads it: a place for every joint
     want = sc["goal"] - [0, 0, sc["tall"] / 2]
-    film.room(np.vstack([model.cloud[model.link >= 0], *[np.array(p[:3])[None] for p in sc["places"]], sc["goal"][None] + [[0, 0, 0.15]]]))
+    # in the picture: the parts that carry this hand, and both shelves. On a robot with legs they are not it
+    mine = np.isin(model.link, sorted(set().union(*[model.chain(f) for f in hand.fingers])))
+    film.room(np.vstack([model.cloud[mine], *[np.array(p[:3])[None] for p in sc["places"]], sc["goal"][None] + [[0, 0, 0.15]]]))
     film.span *= 1.25  # the arm swings out past both shelves on its way
     send, sent = body.command, [0]
 
@@ -186,7 +188,7 @@ def carry(path, keep, out, azim=-60, elev=15, seed=0, every=3):
 if __name__ == "__main__":
     if len(sys.argv) > 4 and sys.argv[4] == "carry":
         nums = [float(v) for v in sys.argv[5:7]]
-        carry(sys.argv[1], sys.argv[2], sys.argv[3], *nums, *[int(v) for v in sys.argv[7:8]])
+        carry(sys.argv[1], sys.argv[2], sys.argv[3], *nums, *[int(v) for v in sys.argv[7:9]])
         sys.exit()
     nums = [float(v) for v in sys.argv[4:6]]
     more = [int(v) for v in sys.argv[6:9]]
