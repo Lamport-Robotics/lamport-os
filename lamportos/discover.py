@@ -36,6 +36,7 @@ class Joint:
     lo: float = 0.0  # how far it goes from the start pose, in ticks
     hi: float = 0.0
     parent: int | None = None  # motor of the joint this one rides on
+    drive: int | None = None  # for a second part on a motor that already moves one: that motor. Its own number comes after the real ones
     why: str = ""  # if it was measured and then left out, the reason
     proved: bool = False  # it also did what the skeleton says in poses it was not measured in
     # working data, kept for building the model later
@@ -55,6 +56,8 @@ class Joint:
 
     def to_dict(self) -> dict:
         out = dict(motor=self.motor, seen=self.seen, lo=float(self.lo), hi=float(self.hi), parent=self.parent)
+        if self.drive is not None:
+            out["drive"] = self.drive
         if self.seen:
             out.update(kind=self.kind, axis=self.axis.tolist(), point=self.point.tolist(), per_tick=self.per_tick)
         return out
@@ -99,6 +102,7 @@ class _Eyes:
         if top is None:
             self.home, self.looks, self.pick = body.read(), 0, np.random.default_rng(0)
             self.caught = self.astray = 0  # times a part came back caught on another, and times it could not be freed
+            self.widest = {}  # for each motor, the look at the whole robot with that motor furthest from where it started
             self.out = self.home  # the last pose it was sent to that was not the start pose
         self.cloud = self.see()
         again = self.see()
@@ -110,7 +114,7 @@ class _Eyes:
     def see(self, focus="same"):
         self.top.looks += 1
         focus = self.focus if isinstance(focus, str) else focus
-        cloud = self.body.see(*focus) if focus else self.body.see()
+        cloud = _unseen(self.body, self.body.see(*focus) if focus else self.body.see(), getattr(self, "near", 0.0))
         if len(cloud) > MOST:
             cloud = cloud[self.top.pick.choice(len(cloud), MOST, replace=False)]
         return cloud
@@ -154,20 +158,44 @@ class _Counted:
     """A body, with every look and every move it is asked for written down."""
 
     def __init__(self, body: Body):
-        self.body, self.motors = body, body.motors
+        self.body = body
         self.looks, self.moves, self._at, self._sent = 0, [], None, False
+        # A motor can move more than one part. Each further part is given a number after the real
+        # motors and from then on is treated as a motor of its own, one that always reads what the
+        # real one reads and goes where it goes.
+        self.also = []  # for each such number, the motor behind it
+        self.start = None  # where every motor was at the very beginning
+        self.hide, self.joints = [], []  # parts to leave out of every look for now, and the skeleton so far, to know where they are
+
+    @property
+    def motors(self) -> int:
+        return self.body.motors + len(self.also)
+
+    def split(self, motor: int) -> int:
+        """One more part on a motor. Returns the number it goes by."""
+        self.read()
+        self.also.append(motor)
+        self.start = np.append(self.start, self.start[motor])
+        return self.motors - 1
 
     def read(self):
         at = np.asarray(self.body.read(), float)
         if self._sent and self._at is not None and np.any(at != self._at):
             self.moves.append(np.abs(at - self._at).astype(np.float32))
         self._at, self._sent = at, False
+        at = np.append(at, at[self.also]) if self.also else at
+        if self.start is None:
+            self.start = at.copy()
         return at
 
     def command(self, ticks) -> None:
-        if self._at is None:
-            self.read()
-        self.body.command(ticks)
+        now = self.read()
+        ticks = np.array(ticks, float)
+        real = ticks[: self.body.motors]
+        for k, motor in enumerate(self.also, start=self.body.motors):
+            if abs(ticks[k] - now[k]) > abs(real[motor] - now[motor]):  # whichever of its parts is being sent somewhere says where the motor goes
+                real[motor] = ticks[k]
+        self.body.command(real)
         self._sent = True
 
     def see(self, *where):
@@ -181,6 +209,7 @@ class _Counted:
         as long as the joint with furthest to go needs at TURN or SLIDE, plus
         SETTLE to come to rest, and every look takes LOOK.
         """
+        joints = joints[: self.body.motors]
         rate = np.array([j.per_tick if j.seen else np.nan for j in joints])
         slow = np.array([SLIDE if j.seen and j.kind == "slider" else TURN for j in joints])
         rate[np.isnan(rate)] = np.nanmedian(rate) if np.isfinite(rate).any() else 0.0
@@ -200,20 +229,142 @@ def _grain(cloud, again) -> float:
     return float(np.percentile(cKDTree(again).query(cloud)[0], 99))
 
 
+def _drive(j: Joint) -> int:
+    """The motor that really moves a joint."""
+    return j.motor if j.drive is None else j.drive
+
+
+def _mates(joints: list, j: Joint) -> list:
+    """The other parts the same motor moves."""
+    return [q for q in joints if q is not j and q.seen and _drive(q) == _drive(j)]
+
+
+def _down(joints: list) -> list:
+    """Seen joints, each after the one it rides on."""
+    by_motor = {j.motor: j for j in joints}
+
+    def depth(j, hops=0):
+        return 0 if j.parent is None or hops > len(joints) else 1 + depth(by_motor[j.parent], hops + 1)
+
+    return sorted((j for j in joints if j.seen), key=depth)
+
+
+def _frames(joints: list, pose) -> dict:
+    """How each link has moved from the start pose, going by the skeleton as it stands."""
+    out = {None: np.eye(4)}
+    for j in _down(joints):
+        out[j.motor] = out.get(j.parent, np.eye(4)) @ j.motion(pose[j.motor])
+    return out
+
+
+def _unseen(body, cloud, near):
+    """A look with some parts taken out of it: the ones a motor moves besides the part being studied."""
+    hide = getattr(body, "hide", None)
+    if not hide or not len(cloud):
+        return cloud
+    frames = _frames(body.joints, body.read() - body.start)
+    for j in hide:
+        there = apply(frames[j.motor], j.eyes.cloud[j.moved])
+        cloud = cloud[cKDTree(there).query(cloud)[0] > max(2 * j.eyes.near, near)]
+    return cloud
+
+
+def _others(eyes: _Eyes, j: Joint, known: list) -> list:
+    """What else this motor moves.
+
+    The part already found is taken out of every look and the motor is
+    measured again as if for the first time. Whatever that finds is taken out
+    too, until nothing is left that moves. A part that only does what one
+    already found does is that one's own shadow on what lies behind it.
+    """
+    body, out = eyes.body, []
+    while len(out) < 6 and _left(eyes.top, j, [j] + out):
+        body.joints, body.hide = known + out, [j] + out
+        there = _Eyes(body)
+        more = _probe(there, j.motor) if _stirs(there, j) else None
+        body.hide = []
+        eyes.top.looks += there.looks
+        if more is None or not more.seen or any(_alike(more, q) for q in [j] + out):
+            break
+        more.motor, more.drive, more.lo, more.hi = body.split(j.motor), j.motor, j.lo, j.hi
+        eyes.top.home = np.append(eyes.top.home, eyes.top.home[j.motor])
+        eyes.top.out = eyes.top.home
+        out.append(more)
+    return out
+
+
+def _left(top: _Eyes, j: Joint, parts: list) -> bool:
+    """Going by the looks already taken: with these parts left out, did anything else leave its place and turn up somewhere?
+
+    Nothing is moved for this. A part swinging over its neighbour hides a
+    patch of it and bares another, and that is not a part: what lies right
+    where one of the known parts was or is now does not count.
+    """
+    got, tree = top.widest.pop(j.motor, (0, None))
+    if tree is None:
+        return False
+    before, after = top.cloud, np.asarray(tree.data)
+    for q in parts:
+        pts = q.eyes.cloud[q.moved]
+        spots = cKDTree(np.vstack([pts, apply(q.motion(got), pts)]))
+        clear = max(2 * q.eyes.near, 2 * top.near)
+        before, after = before[spots.query(before)[0] > clear], after[spots.query(after)[0] > clear]
+    if min(len(before), len(after)) < 50:
+        return False
+    top.widest[j.motor] = (got, tree)  # asked again once the next part is known
+    gone = int((cKDTree(after).query(before)[0] > top.near).sum())
+    came = int((cKDTree(before).query(after)[0] > top.near).sum())
+    # A big part leaves a rim of points behind that the fit did not take with it. Another part is
+    # more than that: something like a tenth of what is known to move here, at least.
+    return min(gone, came) >= max(40 + 4 * top.floor, 0.1 * (len(top.cloud) - len(before)))
+
+
+def _stirs(eyes: _Eyes, j: Joint) -> bool:
+    """One small step and one look: does something move with it that hangs together the way a part does?"""
+    pts = j.eyes.cloud[j.moved]
+    far = float(np.percentile(np.linalg.norm(apply(j.T, pts) - pts, axis=1), 90))
+    for reach in (6 * eyes.near, 24 * eyes.near):
+        share = min(1.0, 0.7 * reach / max(far, 1e-9))  # far enough that a part geared about like the first one shows, and is still within reach
+        got = eyes.go({j.motor: share * j.step})[j.motor]
+        cloud = eyes.see()
+        eyes.go({})
+        if len(cloud) < 50 or abs(got) < 1:
+            return False
+        fit, _ = _fit(eyes, cloud, cKDTree(cloud), np.eye(4), reach)
+        if fit and fit["big"]:
+            return True
+        if share >= 1.0:
+            break
+    return False
+
+
+def _alike(a: Joint, b: Joint) -> bool:
+    """Do two parts on one motor move as one?"""
+    pts, near = a.eyes.cloud[a.moved], max(a.eyes.near, b.eyes.near)
+    mine, other = apply(a.T, pts), apply(b.motion(a.step), pts)
+    gap = np.percentile(np.linalg.norm(mine - other, axis=1), 90)
+    return bool(gap < near + 0.1 * np.percentile(np.linalg.norm(mine - pts, axis=1), 90))
+
+
 def discover(body: Body, say=None, prove=True) -> Skeleton:
     """Work the skeleton out. With prove, every joint is then tried in poses it was not measured in."""
     say = say or (lambda *_: None)
     body = _Counted(body)
     eyes = _Eyes(body)
-    joints = []
-    for motor in range(body.motors):
+    joints, more = [], []
+    for motor in range(body.motors):  # the count is taken now: parts split off later get numbers after these
         j = _probe(eyes, motor)
         joints.append(j)
         if j.seen:
             where = "close up" if j.eyes.focus else "from afar"
             say(f"motor {motor}: {j.kind}, moved it {abs(j.step * j.per_tick):.3f}, measured {where}")
+            for f in _others(eyes, j, joints + more):
+                more.append(f)
+                say(f"motor {motor}: it moves another part too, a {f.kind}. That one goes by {f.motor}")
         else:
             say(f"motor {motor}: nothing seen")
+    joints += more
+    body.joints = joints
     eyes.go({})
     for j in list(joints):
         if _cramped(j):
@@ -249,7 +400,7 @@ def _make_room(eyes: _Eyes, j: Joint, joints: list):
     start = best = travel({})
     pose = {}
     for s in joints:
-        if s is j or not s.seen or _cramped(s):
+        if s is j or not s.seen or _cramped(s) or _drive(s) == _drive(j):
             continue
         a, b = _share(j, s), _share(s, j)
         if a is None or b is None or max(a, b) > 0.1:
@@ -261,13 +412,15 @@ def _make_room(eyes: _Eyes, j: Joint, joints: list):
     if best < 2 * start:
         return None
     eyes.go(pose)
+    eyes.body.hide = _mates(joints, j)
     there = _Eyes(eyes.body)  # this pose is the start pose for the new measurement
     again = _probe(there, j.motor)
+    eyes.body.hide = []
     eyes.top.looks += there.looks
     eyes.go({})
     if not again.seen or abs(again.step * again.per_tick) < 2 * abs(j.step * j.per_tick):
         return None
-    again.lo, again.hi, again.pose = j.lo, j.hi, pose
+    again.lo, again.hi, again.pose, again.drive = j.lo, j.hi, pose, j.drive
     return again
 
 
@@ -522,22 +675,72 @@ def _fit(eyes, cloud, tree, guess, reach):
     gone = eyes.cloud[~stays]
     if len(gone) < 20 + 3 * eyes.floor:
         return None, gone
-    T, miss = align(gone, cloud, tree, guess, reach=reach)
+    # With nothing known yet, a part was looked for within reach of where it lay. A fit that has it
+    # further off than that found something else: two fingers closing on each other, taken for one
+    # that jumped across.
+    fresh = np.allclose(guess, np.eye(4))
+    sound = lambda f: f is not None and not (fresh and f["far"] > reach)
+    fit = _one(eyes, cloud, tree, stays, gone, guess, reach)
+    if sound(fit) or len(gone) < 60:
+        return fit if sound(fit) else None, gone
+    # A motor can move two parts at once, each its own way, and no one motion fits both. Start from
+    # a patch of what left, small enough to be all one part, and see how much goes with it.
+    fit, best = None, None
+    for patch in _patches(gone):
+        got = _one(eyes, cloud, tree, stays, patch, guess, reach)
+        if not sound(got):
+            continue
+        src = eyes.cloud[got["moved"]]
+        # the first time, the part with the most to it. After that, the one that was being followed
+        mark = len(src) if fresh else -float(np.median(np.linalg.norm(apply(got["T"], src) - apply(guess, src), axis=1)))
+        if best is None or mark > best:
+            fit, best = got, mark
+    return fit, gone
+
+
+def _patches(gone, count=6) -> list:
+    """Bits of what left its place, spread out over it, each about a quarter of the whole across."""
+    centre = gone.mean(0)
+    size = float(np.percentile(np.linalg.norm(gone - centre, axis=1), 90))
+    tree, seeds = cKDTree(gone), [int(np.argmax(np.linalg.norm(gone - centre, axis=1)))]
+    far = np.linalg.norm(gone - gone[seeds[0]], axis=1)
+    while len(seeds) < count:
+        seeds.append(int(np.argmax(far)))
+        far = np.minimum(far, np.linalg.norm(gone - gone[seeds[-1]], axis=1))
+    out = [gone[tree.query_ball_point(gone[k], 0.5 * size)] for k in seeds]
+    return [pts for pts in out if 20 <= len(pts) < len(gone)]
+
+
+def _one(eyes, cloud, tree, stays, start, guess, reach):
+    """One rigid motion, begun from some of the points that left, and everything that goes with it."""
+    T, miss = align(start, cloud, tree, guess, reach=reach)
     for _ in range(2):
         lands = tree.query(apply(T, eyes.cloud))[0] < eyes.near
         if (lands & ~stays).sum() < 20:
-            return None, gone
+            return None
         T, miss = align(eyes.cloud[lands & ~stays], cloud, tree, T, reach=2 * eyes.near, keep=0.95)
     if miss > eyes.near:
-        return None, gone
+        return None
     lands = tree.query(apply(T, eyes.cloud))[0] < eyes.near
     moved = lands & ~stays
+    if moved.sum() < 0.7 * (~stays).sum():
+        # A good part of what left did not go this way. If that was another part moving, it pulled
+        # on the fit to begin with: go on from only what does land until that pull is gone.
+        for _ in range(6):
+            if moved.sum() < 20:
+                return None
+            T, miss = align(eyes.cloud[moved], cloud, tree, T, reach=2 * eyes.near, keep=0.95)
+            lands = tree.query(apply(T, eyes.cloud))[0] < eyes.near
+            moved = lands & ~stays
+        if miss > eyes.near:
+            return None
     src = eyes.cloud[moved]
     if len(src) < 20:
-        return None, gone
+        return None
     # a motion barely above what two still looks differ by is good for following
     # the part to the next step, but it is not a measurement
-    big = bool(np.percentile(np.linalg.norm(apply(T, src) - src, axis=1), 90) >= SURE * eyes.near)
+    far = float(np.percentile(np.linalg.norm(apply(T, src) - src, axis=1), 90))
+    big = bool(far >= SURE * eyes.near)
     # would a plain slide explain it just as well?
     shift = np.eye(4)
     shift[:3, 3] = apply(T, src).mean(0) - src.mean(0)
@@ -546,7 +749,7 @@ def _fit(eyes, cloud, tree, guess, reach):
     # only if the fitted turn is too small to tell apart from none across the part
     spread = float(np.percentile(np.linalg.norm(src - src.mean(0), axis=1), 95))
     slides = screw(T)[0] * spread < eyes.near and err(S) < 1.15 * err(T) + 0.02 * eyes.grain
-    return {"T": S if slides else T, "moved": moved, "slides": slides, "after": tree, "big": big}, gone
+    return {"T": S if slides else T, "moved": moved, "slides": slides, "after": tree, "big": big, "far": far}
 
 
 def _grow(eyes: _Eyes, motor: int, sign: int):
@@ -561,6 +764,8 @@ def _grow(eyes: _Eyes, motor: int, sign: int):
         if len(cloud) < 50:
             break
         tree = cKDTree(cloud)
+        if not eyes.focus and abs(got) > abs(eyes.widest.get(motor, (0, None))[0]):
+            eyes.widest[motor] = (got, tree)
         guess, reach = np.eye(4), 6 * eyes.near
         if found:  # carry the last fit forward to the new step
             k = got / found["ticks"]
@@ -595,6 +800,8 @@ def _order(eyes: _Eyes, joints: list, say) -> None:
     unsure = []
     for a in range(n):
         for b in range(a + 1, n):
+            if _drive(seen[a]) == _drive(seen[b]):
+                continue  # two parts on one motor: neither can be moved without the other, so neither is taken to carry the other
             ab = _share(seen[b], seen[a])  # share of what b carries that a carries too
             ba = _share(seen[a], seen[b])
             if ab is None or ba is None:
@@ -605,9 +812,10 @@ def _order(eyes: _Eyes, joints: list, say) -> None:
             elif max(ab, ba) >= 0.3:
                 unsure.append((a, b, ab, ba))
     say(f"{len(unsure)} pairs need a second look")
+    shared = lambda j: bool(_mates(joints, j))
     for a, b, ab, ba in unsure:
-        up = _drags(eyes, seen[a], seen[b])
-        down = _drags(eyes, seen[b], seen[a])
+        up = _drags(eyes, seen[a], seen[b], shared(seen[b]))
+        down = _drags(eyes, seen[b], seen[a], shared(seen[a]))
         same = min(ab, ba) >= 0.9  # they carry the same parts, so one is above the other
         if (up and not down) or (same and up is None and down is False):
             over[a, b] = True
@@ -661,7 +869,7 @@ def _share(child: Joint, parent: Joint):
     return yes / (yes + no) if yes + no >= 12 else None
 
 
-def _drags(eyes: _Eyes, a: Joint, b: Joint):
+def _drags(eyes: _Eyes, a: Joint, b: Joint, shared=False):
     """Does moving a carry b's axis with it? None when the test can't say.
 
     a goes to the step it was measured at. Then b is pushed as far as a
@@ -692,6 +900,10 @@ def _drags(eyes: _Eyes, a: Joint, b: Joint):
             continue
         tree = cKDTree(second)
         pts = first[tree.query(first)[0] > near]
+        if shared and len(pts):
+            # b's motor moves other parts as well, and they have left their places too. Only b's own are asked
+            own = b.eyes.cloud[b.moved]
+            pts = pts[cKDTree(np.vstack([own, apply(a.T, own)])).query(pts)[0] < 2 * near]
         if len(pts):
             pts = pts[np.linalg.norm(apply(carried, pts) - apply(Tb, pts), axis=1) > near]  # where the stories differ
         if len(pts) < 12:

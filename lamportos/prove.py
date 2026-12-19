@@ -12,7 +12,7 @@ still from then on.
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .discover import Joint, Skeleton, _Eyes, _probe, _verdict
+from .discover import Joint, Skeleton, _down, _Eyes, _frames, _mates, _probe, _verdict
 from .geometry import align, apply, inverse, screw
 
 ROUNDS = 4
@@ -39,6 +39,7 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
         for j in _down(joints):
             if state[j.motor] == "holds":
                 continue
+            eyes.body.joints, eyes.body.hide = joints, _mates(joints, j)  # what its motor moves besides it is left out of the looks
             test = _step(wide, joints, j, pose, part[j.motor], whole)
             if test:
                 tests[j.motor].append(test)
@@ -62,6 +63,7 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
             if again.seen:
                 fresh[j.motor].append((pose, again, True))
             state = _mend(joints, tests, fresh, part, say)
+        eyes.body.hide = []
     state = _mend(joints, tests, fresh, part, say, last=True)
     _seat(joints, part, views, {m for m, v in state.items() if v == "holds"}, say)
     eyes.go({})
@@ -76,29 +78,11 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
             say(f"motor {j.motor}: left out, it did not hold in other poses")
 
 
-def _down(joints: list) -> list:
-    """Seen joints, each after the one it rides on."""
-    by_motor = {j.motor: j for j in joints}
-
-    def depth(j, hops=0):
-        return 0 if j.parent is None or hops > len(joints) else 1 + depth(by_motor[j.parent], hops + 1)
-
-    return sorted((j for j in joints if j.seen), key=depth)
-
-
 def _chain(joints: list, motor) -> list:
     by_motor, out = {j.motor: j for j in joints}, []
     while motor is not None and motor not in out:
         out.append(motor)
         motor = by_motor[motor].parent
-    return out
-
-
-def _frames(joints: list, pose) -> dict:
-    """How each link has moved from the start pose, going by the skeleton as it stands."""
-    out = {None: np.eye(4)}
-    for j in _down(joints):
-        out[j.motor] = out.get(j.parent, np.eye(4)) @ j.motion(pose[j.motor])
     return out
 
 
@@ -120,6 +104,9 @@ def _strangers(joints: list, part: dict) -> dict:
                 yes, no = (int(v.sum()) for v in _verdict(p, part[j.motor]))
                 if yes + no >= 12 and yes < 0.3 * (yes + no):
                     out[j.motor].add(p.motor)
+    for j in joints:  # nor on another part of its own motor: the two never move apart, so nothing could show it
+        if j.motor in part and _mates(joints, j):
+            out.setdefault(j.motor, set()).update(q.motor for q in _mates(joints, j))
     return out
 
 
@@ -347,6 +334,7 @@ def _seat(joints: list, part: dict, views: list, sure: set, say) -> None:
             continue
         up = set(_chain(joints, j.parent))
         others = [p for p in [None] + sorted(sure) if p != j.parent and p != j.motor and (p is None or j.motor not in _chain(joints, p))]
+        others = [p for p in others if p not in {q.motor for q in _mates(joints, j)}]
         votes = {p: 0 for p in others}
         for pose, tree, near in views:
             frames = _frames(joints, pose)
