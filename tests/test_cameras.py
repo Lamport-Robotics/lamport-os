@@ -6,7 +6,7 @@ import pytest
 from arm import ARM
 from scipy.spatial.transform import Rotation
 
-from lamportos.cameras import Joined, Rig, _flat, _from_joints, _left, points, steady
+from lamportos.cameras import Joined, Rig, _flat, _from_joints, _left, _One, _under, points, steady
 from lamportos.geometry import apply, inverse
 from lamportos.sim import TRIPODS, SimBody
 
@@ -68,6 +68,46 @@ def test_a_joint_one_camera_got_wrong_is_outvoted():
     assert deg < 1e-4 and m < 1e-6
 
 
+def test_of_two_lines_that_disagree_the_one_whose_direction_agreed_is_believed():
+    # Most of an arm's hinges run the same way and say nothing about where the frame is along them.
+    # Two others do, and one camera had one of the two a degree and 8 mm out.
+    ours, real = joints(6), frame(5)
+    for m in (0, 1, 3, 4):
+        ours[m].axis = np.array([0.6, 0.0, 0.8])
+    ours[2].axis, ours[5].axis = np.array([0.8, 0.0, -0.6]), np.array([0.0, 1.0, 0.0])
+    theirs = seen_from(ours, real)
+    theirs[2].axis = Rotation.from_rotvec(np.radians(1.0) * np.array([0.0, 1.0, 0.0])).apply(theirs[2].axis)
+    theirs[2].point = theirs[2].point + 0.008 * (inverse(real)[:3, :3] @ ours[0].axis)
+    T, agreed, free = _from_joints(ours, theirs)
+    assert agreed == 6 and free is None
+    assert apart(T, real)[1] < 0.001
+
+
+def test_the_table_both_cameras_see_says_how_the_frame_is_turned():
+    rng = np.random.default_rng(3)
+    ours, real = joints(5, seed=4), frame(6)
+    theirs = seen_from(ours, real)
+    for j in theirs.values():  # each joint a few tenths of a degree out, as a camera on a stand has them
+        j.axis = Rotation.from_rotvec(np.radians(0.4) * rng.standard_normal(3)).apply(j.axis)
+    up = np.array([0.0, 0.6, 0.8])
+    tables = ((up, -0.3), (inverse(real)[:3, :3] @ up, -0.5))
+    lean = lambda T: np.degrees(np.arccos(min(1.0, up @ T[:3, :3] @ tables[1][0])))  # how far it has the table tipped
+    without, with_it = _from_joints(ours, theirs)[0], _from_joints(ours, theirs, tables)[0]
+    assert lean(with_it) < 0.5 * lean(without) and apart(with_it, real)[0] < apart(without, real)[0]
+    tilted = ((up, -0.3), (inverse(real)[:3, :3] @ np.array([0.0, 0.8, 0.6]), -0.5))  # not the same flat thing: left out
+    assert np.allclose(_from_joints(ours, theirs, tilted)[0], without)
+
+
+def test_hinges_that_all_run_one_way_leave_the_frame_free_along_them():
+    ours, real = joints(4), frame(7)
+    for m in (0, 1, 2):
+        ours[m].axis = np.array([0.0, 0.0, 1.0])
+    ours[3].kind, ours[3].axis = "slider", np.array([1.0, 0.0, 0.0])  # says how the frame is turned, and not where it is
+    T, agreed, free = _from_joints(ours, seen_from(ours, real))
+    assert agreed == 4 and abs(free @ [0.0, 0.0, 1.0]) > 0.999
+    assert apart(T, real)[0] < 1e-4
+
+
 def test_joints_that_all_point_one_way_do_not_say():
     ours = joints(4)
     for j in ours.values():
@@ -95,6 +135,24 @@ def test_the_flat_thing_most_points_lie_on_is_found():
     found = _flat(np.vstack([on + 0.001 * rng.standard_normal(on.shape), rng.uniform(-1, 1, (1500, 3))]), 0.004)
     assert abs(found[0] @ n) > 0.9999 and abs(abs(found[1]) - 0.4) < 0.002
     assert _flat(rng.uniform(-1, 1, (3000, 3)), 0.004) is None
+
+
+def test_a_camera_drops_what_the_robot_stands_on_from_its_own_picture():
+    rng = np.random.default_rng(1)
+    T = frame(4)  # the camera's own frame: the table is tilted in it
+    table = np.c_[rng.uniform(-1, 1, (6000, 2)), 0.001 * rng.standard_normal(6000)]
+    wall = np.c_[np.full(1500, -0.9), rng.uniform(-1, 1, 1500), rng.uniform(0, 1, 1500)]
+    robot = [0, 0, 0.12] + 0.07 * rng.standard_normal((800, 3))
+    ball = (apply(T, np.array([[0, 0, 0.12]]))[0], 0.3)
+    n, d = _under(apply(T, np.vstack([table, wall, robot])), ball, 0.004)
+    assert n @ T[:3, 2] > 0.9999  # the normal is on the robot's side of it
+    assert abs(n @ ball[0] + d - 0.12) < 0.002
+    one = _One(SimpleNamespace(motors=0, read=None, command=None), lambda: apply(T, np.vstack([table, robot])), ball)
+    assert len(one.see()) > 1000  # the table inside the ball is most of the picture
+    one.table = (n, d, 0.006)
+    left = apply(inverse(T), one.see())
+    assert len(left) > 700 and left[:, 2].min() > 0.005
+    assert _under(apply(T, np.vstack([wall, robot])), ball, 0.004) is None  # a wall off to one side is not under it
 
 
 @pytest.fixture(scope="module")

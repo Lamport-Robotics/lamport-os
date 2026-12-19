@@ -10,7 +10,7 @@ where the one stands from the other.
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .discover import _Counted, _Eyes, _probe
+from .discover import _Counted, _Eyes, _grain, _probe
 from .geometry import align, apply
 
 
@@ -24,6 +24,7 @@ class Rig:
         self.ball = None  # where the robot is, centre and radius in that frame. What lies outside is the room
         self.floor = None  # how thick a slice at z = 0 is the flat thing the robot stands on, once that has been found
         self.joints = []  # what each camera made of each motor while it was being placed
+        self.tables = []  # what the robot stands on as each camera has it in its own frame, or None
 
     def see(self, centre=None, radius=None) -> np.ndarray:
         out = np.vstack([apply(T, cam.look()) for cam, T, use in zip(self.cameras, self.at, self.used, strict=True) if use])
@@ -64,7 +65,20 @@ class Rig:
                 say(f"camera {c}: nothing it sees moves with the robot. Left out")
         if not any(self.used):
             raise RuntimeError("no camera saw anything move when the motors were run. Are they pointed at the robot?")
-        views = [_Eyes(_Counted(_One(motors, cam.look, ball))) if use else None for cam, ball, use in zip(self.cameras, balls, self.used, strict=True)]
+        views, self.tables = [], [None] * len(self.cameras)
+        for c, (cam, ball) in enumerate(zip(self.cameras, balls, strict=True)):
+            if ball is None:
+                views.append(None)
+                continue
+            # A part that moves over the table hides a strip of it and bares another, and a camera that
+            # stands still has no second side to look from. So each camera first drops what it stands
+            # on from its own picture: a joint is then measured on the robot alone.
+            one = _One(motors, cam.look, ball)
+            grain = _grain(one.see(), one.see())
+            under = _under(whole[c], ball, 2 * grain) if np.isfinite(grain) else None
+            if under is not None:
+                one.table, self.tables[c] = (*under, 3 * grain), under
+            views.append(_Eyes(_Counted(one)))
         first = self.used.index(True)
         found, placed = [{} for _ in self.cameras], {first: 0}
         self.joints = found
@@ -89,8 +103,8 @@ class Rig:
             if c != first:
                 say(f"camera {c}: stands {np.linalg.norm(self.at[c][:3, 3]):.2f} m from camera {first}, placed by {placed[c]} joints both saw")
         say(f"the robot is within {self.ball[1]:.2f} m of a point {np.linalg.norm(middle):.2f} m in front of camera {first}")
+        self._slide(home, sorted(placed, key=lambda c: c != first), grain, loose, self.ball[1])
         self._level(np.vstack([apply(self.at[c], whole[c]) for c in placed]), grain, say)
-        self._touch_up(home, sorted(placed, key=lambda c: c != first), grain, loose, self.ball[1])
 
     def _level(self, room, grain, say) -> None:
         """Turn the frame so that z is up, with z = 0 on what the robot stands on.
@@ -101,15 +115,11 @@ class Rig:
         the frame stays the first camera's, and up is not known.
         """
         middle, far = self.ball
-        out = np.linalg.norm(room - middle, axis=1)
-        ring = room[(out > far) & (out < 3 * far)]
-        found = _flat(ring, 2 * grain) if len(ring) > 500 else None
-        if found is None or abs(found[0] @ middle + found[1]) > far:
+        found = _under(room, self.ball, 2 * grain)
+        if found is None:
             say("no table or floor seen under the robot: which way is up is not known. take and put need to be told")
             return
         n, d = found
-        if n @ middle + d < 0:
-            n, d = -n, -d  # up is the side the robot is on
         x = np.array([1.0, 0.0, 0.0]) - n[0] * n  # the first camera's right, laid flat
         x /= np.linalg.norm(x)
         T = np.eye(4)
@@ -123,44 +133,46 @@ class Rig:
     def _settle(self, found, first):
         """Place every camera that can be placed from one that already is.
 
-        Returns how many joints each was placed by, and the cameras whose
-        joints left them free to slide along one line.
+        Returns how many joints each was placed by, and for the cameras
+        whose joints left them free to slide along one line, that line.
         """
-        placed, frames, loose = {first: 0}, {first: np.eye(4)}, set()
+        placed, frames, loose = {first: 0}, {first: np.eye(4)}, {}
         while True:
             best = None
             for c, joints in enumerate(found):
                 if c in placed or not self.used[c]:
                     continue
                 for r in placed:
-                    got = _from_joints(found[r], joints)
-                    if got and (best is None or (not got[2], got[1]) > (not best[3], best[2])):
-                        best = (c, frames[r] @ got[0], got[1], got[2])
+                    got = _from_joints(found[r], joints, (self.tables[r], self.tables[c]) if self.tables else None)
+                    if got and (best is None or (got[2] is None, got[1]) > (best[3] is None, best[2])):
+                        best = (c, frames[r] @ got[0], got[1], None if got[2] is None else frames[r][:3, :3] @ got[2])
             if best is None:
                 break
-            c, frames[c], placed[c], slides = best
-            if slides:
-                loose.add(c)
+            c, frames[c], placed[c], along = best
+            if along is not None:
+                loose[c] = along
         for c, T in frames.items():
             self.at[c] = T
         return placed, loose
 
-    def _touch_up(self, home, order, grain, loose, size) -> None:
-        """The joints say how a camera is turned better than where it is. What the cameras all see of the
-        robot standing still says where: each picture in turn is slid, not turned, onto what the rest see."""
-        def robot(c):  # what a camera saw of it, without the table: every camera sees a different patch of that
-            seen = apply(self.at[c], home[c])
-            return seen if self.floor is None else seen[seen[:, 2] > self.floor]
+    def _slide(self, home, order, grain, loose, size) -> None:
+        """A camera whose joints all turn about lines that run the same way is not held along them.
 
-        for again in range(2):
-            for c in order[1:]:
-                there = np.vstack([robot(o) for o in order if o != c])
-                mine, T = robot(c), np.eye(4)
-                far = again == 0 and c in loose
-                for reach in ([0.1 * size] if far else []) + [6 * grain, 3 * grain]:
-                    T, miss = align(mine, there, cKDTree(there), T, reach, only_shift=True)
-                if np.isfinite(miss) and np.linalg.norm(T[:3, 3]) < (0.2 * size if far else 12 * grain):
-                    self.at[c] = T @ self.at[c]  # a touch-up that wants to move it far has matched the wrong surfaces: leave it
+        What the cameras all see of the robot standing still has to say where
+        it is on that line: its picture is slid along it, and no other way,
+        onto what the rest see. Pictures from different sides do not lie on
+        each other well enough to be trusted with more than that.
+        """
+        for c in order[1:]:
+            if c not in loose:
+                continue
+            there = np.vstack([apply(self.at[o], home[o]) for o in order if o != c])
+            mine, T = apply(self.at[c], home[c]), np.eye(4)
+            for reach in (0.1 * size, 6 * grain, 3 * grain):
+                T, miss = align(mine, there, cKDTree(there), T, reach, only_shift=True)
+                T[:3, 3] = loose[c] * (loose[c] @ T[:3, 3])
+            if np.isfinite(miss) and np.linalg.norm(T[:3, 3]) < 0.2 * size:
+                self.at[c] = T @ self.at[c]  # one that wants to move it far has matched the wrong surfaces: leave it
 
 
 class Joined:
@@ -181,6 +193,7 @@ class _One:
     def __init__(self, motors, look, ball):
         self._motors, self._look, self._ball = motors, look, ball
         self.read, self.command = motors.read, motors.command
+        self.table = None  # what the robot stands on, as this camera has it: a normal towards the robot, d, and how thick
 
     @property
     def motors(self) -> int:
@@ -191,6 +204,9 @@ class _One:
         for middle, far in (self._ball, (centre, radius)):
             if middle is not None:
                 out = out[np.linalg.norm(out - middle, axis=1) <= far]
+        if self.table is not None:
+            n, d, thick = self.table
+            out = out[out @ n + d > thick]
         return out
 
 
@@ -228,8 +244,29 @@ def _stir(motors, looks) -> list:
     return balls
 
 
+def _under(room, ball, thick):
+    """The flat thing a robot stands on, in whatever frame the points and the ball round the robot are in.
+
+    Round the robot, further out than it ever reaches, the biggest flat thing
+    that passes close by it. Given as a unit normal n on the robot's side and
+    d, with n.p + d = 0 on it. None if there is none in sight.
+    """
+    middle, far = ball
+    out = np.linalg.norm(room - middle, axis=1)
+    ring = room[(out > far) & (out < 3 * far)]
+    for _ in range(3):
+        found = _flat(ring, thick) if len(ring) > 500 else None
+        if found is None:
+            return None
+        n, d = found
+        if abs(n @ middle + d) <= far:
+            return (-n, -d) if n @ middle + d < 0 else (n, d)  # up is the side the robot is on
+        ring = ring[np.abs(ring @ n + d) > 2 * thick]  # a wall behind it, or the floor far under its table: look past that
+    return None
+
+
 def _flat(points, thick, tries=300):
-    """The plane most of some points lie on, as a unit normal n and d with n.p + d = 0. None if under a third of them do."""
+    """The plane most of some points lie on, as a unit normal n and d with n.p + d = 0. None if under a fifth of them do."""
     rng, best = np.random.default_rng(0), None
     few = points[rng.choice(len(points), min(len(points), 5000), replace=False)]
     for _ in range(tries):
@@ -241,7 +278,7 @@ def _flat(points, thick, tries=300):
         on = np.abs(few @ n - a @ n) < thick
         if best is None or on.sum() > best.sum():
             best = on
-    if best is None or best.mean() < 1 / 3:
+    if best is None or best.mean() < 1 / 5:
         return None
     middle = few[best].mean(0)
     n = np.linalg.svd(few[best] - middle)[2][2]
@@ -273,28 +310,34 @@ def _left(before, after, loose) -> np.ndarray:
     return before[gone][behind > far[gone] + 4 * loose * far[gone] ** 2]
 
 
-def _from_joints(ours: dict, theirs: dict):
+def _from_joints(ours: dict, theirs: dict, tables=None):
     """Where another camera's frame is in ours, from the joints both measured. None if they do not say.
 
     Each joint gives a direction that is the same for both, and a hinge
     gives a line. A camera that saw little of a part can have its joint
-    well out, so no single joint is believed: every pair of joints that
+    well out, so no single joint is believed. Every pair of joints that
     point different ways says how the frames are turned, and the answer
-    most of the other joints agree with is kept. The lines of the hinges
-    that agreed then say where the frame is. Returns the frame, how many
-    joints agreed on it, and whether they left it free to slide one way.
+    most of the other joints agree with is kept. The hinge lines then say
+    where the frame is, each counting for less the further it lies from
+    where the rest put it and the worse its direction agreed. What the
+    robot stands on, if both cameras made it out, is one
+    more direction. It is not used for where the frame is: a camera that
+    reads depth a little long has the table and the robot on it out by
+    different amounts. Returns the frame, how many joints agreed on how it
+    is turned, and the line the frame is free to slide along if the joints
+    left it one.
     """
     both = [m for m in ours if m in theirs and ours[m].kind == theirs[m].kind and abs(abs(ours[m].per_tick / theirs[m].per_tick) - 1) < 0.15]
     # the way a joint goes when its motor's ticks go up, whichever way round each camera wrote it down
     a = np.array([ours[m].axis * np.sign(ours[m].per_tick) for m in both]).reshape(-1, 3)
     b = np.array([theirs[m].axis * np.sign(theirs[m].per_tick) for m in both]).reshape(-1, 3)
+    out_by = lambda R: np.degrees(np.arccos(np.clip((a * (b @ R.T)).sum(1), -1, 1)))
     best = None
     for i in range(len(both)):
         for k in range(i + 1, len(both)):
             if abs(a[i] @ a[k]) > 0.94 or abs(b[i] @ b[k]) > 0.94:  # 20 degrees apart at least
                 continue
-            R = _turned(a[[i, k]], b[[i, k]])
-            off = np.degrees(np.arccos(np.clip((a * (b @ R.T)).sum(1), -1, 1)))
+            off = out_by(_turned(a[[i, k]], b[[i, k]]))
             fits = off < 3
             if fits.sum() >= 2 and (best is None or (fits.sum(), -off[fits].mean()) > (best[0].sum(), -best[1])):
                 best = fits, off[fits].mean()
@@ -302,21 +345,46 @@ def _from_joints(ours: dict, theirs: dict):
         return None  # every joint they share points the same way
     fits = best[0]
     R = _turned(a[fits], b[fits])
+    table = None
+    if tables and tables[0] is not None and tables[1] is not None:
+        table = tables[0][0], tables[1][0]
+        if table[0] @ R @ table[1] < 0.9994:  # 2 degrees: not the same flat thing
+            table = None
+    # The joints that agreed do not agree equally well. Each counts for less the further it is out
+    # against how far out most of them are, and the table, seen whole, for as much as all of them.
+    for _ in range(4):
+        off = out_by(R)[fits]
+        weight = 1 / (1 + (off / max(np.median(off), 0.05)) ** 2)
+        ways = (a[fits] * weight[:, None], b[fits])
+        if table is not None:
+            ways = (np.vstack([ways[0], weight.sum() * table[0]]), np.vstack([ways[1], table[1]]))
+        R = _turned(*ways)
     hinges = [k for k in np.flatnonzero(fits) if ours[both[k]].kind == "hinge"]
-    size = max(np.linalg.norm(ours[m].point) for m in both) + 1e-9
-    while hinges:
-        flat = [np.eye(3) - np.outer(a[k], a[k]) for k in hinges]
-        gaps = [P @ (ours[both[k]].point - R @ theirs[both[k]].point) for P, k in zip(flat, hinges, strict=True)]
-        t = np.linalg.lstsq(sum(flat), sum(gaps), rcond=1e-3)[0]
-        out = [np.linalg.norm(P @ t - g) for P, g in zip(flat, gaps, strict=True)]
-        if max(out) <= 0.02 * size or len(hinges) <= 2:
-            break
-        hinges.pop(int(np.argmax(out)))  # its line is out though its direction is not: place by the rest
     if not hinges:
         return None  # sliders alone do not say where anything is
+    flat = {k: np.eye(3) - np.outer(a[k], a[k]) for k in hinges}
+    gaps = {k: flat[k] @ (ours[both[k]].point - R @ theirs[both[k]].point) for k in hinges}
+
+    def where(counts):
+        A, y = sum(w * flat[k] for k, w in counts.items()), sum(w * gaps[k] for k, w in counts.items())
+        return np.linalg.lstsq(A, y, rcond=1e-3)[0]
+
+    out = lambda t: np.array([np.linalg.norm(flat[k] @ t - gaps[k]) for k in hinges])
+    free = np.linalg.eigh(sum(flat.values()))
+    # A joint a camera saw badly has its line out as well as its direction, so a line is believed
+    # as far as its direction was. Along the way most of a robot's hinges run, only one or two
+    # others may say where the frame is, and that is all there is to choose between them by.
+    sure = dict(zip(np.flatnonzero(fits), weight, strict=True))
+    fine = 0.002 * max(np.linalg.norm(ours[m].point) for m in both)  # lines this close cannot be told apart: 2 mm at a metre
+    cost = lambda at: sum(sure[k] * np.log1p((o / fine) ** 2) for k, o in zip(hinges, out(at), strict=True))
+    pairs = [(i, k) for at, i in enumerate(hinges) for k in hinges[at + 1 :] if abs(a[i] @ a[k]) < 0.94]
+    t = min([where({k: sure[k] for k in hinges})] + [where(dict.fromkeys(pair, 1.0)) for pair in pairs], key=cost)
+    for _ in range(6):
+        off = out(t)
+        t = where({k: sure[k] / (1 + (o / max(np.median(off), fine)) ** 2) for k, o in zip(hinges, off, strict=True)})
     T = np.eye(4)
     T[:3, :3], T[:3, 3] = R, t
-    return T, int(fits.sum()), bool(np.linalg.eigvalsh(sum(flat))[0] < 0.1)
+    return T, int(fits.sum()), free[1][:, 0] if free[0][0] < 0.1 else None
 
 
 def _turned(a, b) -> np.ndarray:
