@@ -278,10 +278,13 @@ def _others(eyes: _Eyes, j: Joint, known: list) -> list:
     already found does is that one's own shadow on what lies behind it.
     """
     body, out = eyes.body, []
-    while len(out) < 6 and _left(eyes.top, j, [j] + out):
+    while len(out) < 6:
+        where = _left(eyes.top, j, [j] + out)
+        if where is None:
+            break
         body.joints, body.hide = known + out, [j] + out
-        there = _Eyes(body)
-        more = _probe(there, j.motor) if _stirs(there, j) else None
+        there = _Eyes(body, where or None)
+        more = _probe(there, j.motor) if len(there.cloud) >= 200 and _stirs(there, j) else None
         body.hide = []
         eyes.top.looks += there.looks
         if more is None or not more.seen or any(_alike(more, q) for q in [j] + out):
@@ -293,30 +296,40 @@ def _others(eyes: _Eyes, j: Joint, known: list) -> list:
     return out
 
 
-def _left(top: _Eyes, j: Joint, parts: list) -> bool:
+def _left(top: _Eyes, j: Joint, parts: list):
     """Going by the looks already taken: with these parts left out, did anything else leave its place and turn up somewhere?
 
     Nothing is moved for this. A part swinging over its neighbour hides a
     patch of it and bares another, and that is not a part: what lies right
-    where one of the known parts was or is now does not count.
+    where one of the known parts was or is now does not count. Returns where
+    to look for it: () for the whole robot, a centre and a radius if it only
+    shows close up, None if nothing is left.
     """
-    got, tree = top.widest.pop(j.motor, (0, None))
-    if tree is None:
-        return False
-    before, after = top.cloud, np.asarray(tree.data)
-    for q in parts:
-        pts = q.eyes.cloud[q.moved]
-        spots = cKDTree(np.vstack([pts, apply(q.motion(got), pts)]))
-        clear = max(2 * q.eyes.near, 2 * top.near)
-        before, after = before[spots.query(before)[0] > clear], after[spots.query(after)[0] > clear]
-    if min(len(before), len(after)) < 50:
-        return False
-    top.widest[j.motor] = (got, tree)  # asked again once the next part is known
-    gone = int((cKDTree(after).query(before)[0] > top.near).sum())
-    came = int((cKDTree(before).query(after)[0] > top.near).sum())
-    # A big part leaves a rim of points behind that the fit did not take with it. Another part is
-    # more than that: something like a tenth of what is known to move here, at least.
-    return min(gone, came) >= max(40 + 4 * top.floor, 0.1 * (len(top.cloud) - len(before)))
+
+    def rest(before, after, got, near, floor):
+        size = len(before)
+        for q in parts:
+            pts = q.eyes.cloud[q.moved]
+            spots = cKDTree(np.vstack([pts, apply(q.motion(got), pts)]))
+            clear = max(2 * q.eyes.near, 2 * near)
+            before, after = before[spots.query(before)[0] > clear], after[spots.query(after)[0] > clear]
+        if min(len(before), len(after)) < 50:
+            return False
+        gone = int((cKDTree(after).query(before)[0] > near).sum())
+        came = int((cKDTree(before).query(after)[0] > near).sum())
+        # A big part leaves a rim of points behind that the fit did not take with it. Another part is
+        # more than that: something like a tenth of what is known to move here, at least.
+        return min(gone, came) >= max(40 + 4 * floor, 0.1 * (size - len(before)))
+
+    got, tree = top.widest.get(j.motor, (0, None))
+    if tree is not None and rest(top.cloud, np.asarray(tree.data), got, top.near, top.floor):
+        return ()
+    # A small part on a big robot was measured close up, and so is whatever moves beside it:
+    # from afar neither shows. The close look it was measured in is asked the same question.
+    view = j.eyes
+    if view.focus and j.after is not None and rest(view.cloud, np.asarray(j.after.data), j.step, view.near, view.floor):
+        return view.focus[0], 1.5 * view.focus[1]
+    return None
 
 
 def _stirs(eyes: _Eyes, j: Joint) -> bool:
@@ -353,7 +366,7 @@ def discover(body: Body, say=None, prove=True) -> Skeleton:
     eyes = _Eyes(body)
     joints, more = [], []
     for motor in range(body.motors):  # the count is taken now: parts split off later get numbers after these
-        j = _probe(eyes, motor)
+        j = _probe(eyes, motor, search=True)
         joints.append(j)
         if j.seen:
             where = "close up" if j.eyes.focus else "from afar"
@@ -424,13 +437,19 @@ def _make_room(eyes: _Eyes, j: Joint, joints: list):
     return again
 
 
-def _probe(eyes: _Eyes, motor: int) -> Joint:
+def _probe(eyes: _Eyes, motor: int, search=False) -> Joint:
     j = Joint(motor)
     # how far it can travel, from the encoder alone
     j.hi = eyes.go({motor: 1e7})[motor]
     j.lo = eyes.go({motor: -1e7})[motor]
     eyes.go({})
     best, hint = _both_ways(eyes, motor)
+    if search and best is None and _target(eyes, best, hint) is None:
+        found = _search(eyes, motor, j.lo, j.hi)
+        if found:
+            eyes, hint = found
+            best, more = _both_ways(eyes, motor)
+            hint = more if len(more) else hint
     for _ in range(4):
         target = _target(eyes, best, hint)
         if target is None:
@@ -479,6 +498,40 @@ def _probe(eyes: _Eyes, motor: int) -> Joint:
     j.moved, j.after = best["moved"], best["after"]
     j.whole = not _cut(eyes, j.moved) and not _runs_on(eyes, j)
     return j
+
+
+def _search(eyes: _Eyes, motor: int, lo: float, hi: float):
+    """The encoder says a motor turns, and from afar nothing is seen to move. Go over the robot piece by piece, close up.
+
+    A gripper on a long arm opens a few millimetres. In a look at the whole
+    arm that is less than the gap between two points. Returns the close view
+    in which the most left its place, and what left, or None.
+    """
+    far = hi if abs(hi) >= abs(lo) else lo
+    if abs(far) < 4 or len(eyes.cloud) < 200:
+        return None
+    radius = 0.12 * float(np.linalg.norm(np.ptp(eyes.cloud, 0)))
+    # centres spread over the surface so that every point is in some view, well inside it
+    pts = eyes.cloud[:: max(1, len(eyes.cloud) // 4000)]
+    centres, away = [pts[0]], np.linalg.norm(pts - pts[0], axis=1)
+    while away.max() > 0.7 * radius and len(centres) < 60:
+        centres.append(pts[int(np.argmax(away))])
+        away = np.minimum(away, np.linalg.norm(pts - centres[-1], axis=1))
+    views = [v for v in (eyes.closer(c, radius) for c in centres) if len(v.cloud) >= 200 and np.isfinite(v.grain)]
+    if abs(eyes.go({motor: far})[motor]) < 4:
+        eyes.go({})
+        return None
+    after = [v.see() for v in views]
+    eyes.go({})
+    best = None
+    for v, cloud in zip(views, after, strict=True):
+        if len(cloud) < 50:
+            continue
+        gone = v.cloud[cKDTree(cloud).query(v.cloud)[0] > v.near]
+        gone = _clump(gone, 3 * v.near)
+        if len(gone) >= 20 + 3 * v.floor and (best is None or len(gone) > len(best[1])):
+            best = (v, gone)
+    return best
 
 
 def _stayed(eyes: _Eyes, fit, looks) -> np.ndarray:
