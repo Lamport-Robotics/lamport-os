@@ -273,9 +273,18 @@ class Robot:
     def _lower(self, limb: Limb, by: float, up, step=0.01) -> None:
         """Straight down by so much, or up with less than nothing, in small moves, until something stops it."""
         start, R = self.where(limb)
-        for k in range(1, int(np.ceil(abs(by) / step)) + 1):
+        stops = [min(k * step, abs(by)) for k in range(1, int(np.ceil(abs(by) / step)) + 1)]
+        if by < 0:
+            # Coming away from something it rests on, the first moves are the ones that matter: a joint
+            # that swings the hand a hair down before up is stopped by what is under it. Start small,
+            # and if one stop cannot be had, the next one up may be.
+            stops = [s for s in (0.002, 0.005) if s < stops[0]] + stops
+        missed = 0
+        for far in stops:
             # each stop is counted from where it began, so being a little off at one is not carried into the next
-            if not self._to(limb, start - np.sign(by) * min(k * step, abs(by)) * up, R):
+            if self._to(limb, start - np.sign(by) * far * up, R):
+                missed = 0
+            elif by > 0 or (missed := missed + 1) >= 3:
                 break
 
     def move(self, joints) -> bool:

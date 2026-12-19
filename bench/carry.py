@@ -20,10 +20,12 @@ SHELF = np.array([0.05, 0.05, 0.004])  # half sizes
 DOWN = np.array([0.0, 0.0, -1.0])
 
 
-def scene(model: Model, hand, seed=0, most=4000):
+def scene(model: Model, hand, seed=0, most=4000, fits=None):
     """Two places this hand can get to from above, a shelf under each, and a can that fits it.
 
     Returns the things, where they go, and where the top of the can is at the start and where it should end up.
+    fits, if given, says whether the real robot could be in a pose at all: a
+    task set where it would have to pass through itself is not a task.
     """
     rng, chain = np.random.default_rng(seed), model.chain(hand.palm)
     planner = Robot(None, model)
@@ -51,7 +53,10 @@ def scene(model: Model, hand, seed=0, most=4000):
         if any(np.linalg.norm((at - s[0])[:2]) < 0.15 for s in spots):
             continue
         # the hand has to be able to come straight down on it from a hand's height above, pointing down
-        if not planner._tops(limb, at + [0, 0, 0.09], at, (hand.along, DOWN)):
+        tops = planner._tops(limb, at + [0, 0, 0.09], at, (hand.along, DOWN))
+        if fits:
+            tops = [t for t in tops if fits(_opened(t, hand))]
+        if not tops:
             continue
         spots.append((at, top, shelf))
         if len(spots) == 2:
@@ -64,13 +69,19 @@ def scene(model: Model, hand, seed=0, most=4000):
     return dict(things=things, places=places, top=top, goal=goal, tall=tall)
 
 
+def _opened(ticks, hand):
+    out = np.array(ticks, float)
+    out[hand.joints] = hand.open  # the hand will come open
+    return out
+
+
 def carry(xml, model: Model, seed=0, say=None):
     """One go. Returns what happened, or None if this robot has no hand on an arm."""
     say = say or (lambda *_: None)
     hand = next((h for h in Robot(None, model).hands if h.palm >= 0), None)
     if hand is None:
         return None
-    sc = scene(model, hand, seed)
+    sc = scene(model, hand, seed, fits=SimBody(xml).fits)
     if sc is None:
         return dict(scene=False)
     body = SimBody(xml, things=sc["things"])

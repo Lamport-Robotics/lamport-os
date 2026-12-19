@@ -92,6 +92,8 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
         go(body, model, ticks, each)
         each("look")
     out.ticks = body.read()
+    if np.linalg.norm(model.where(link, point, out.ticks) - target) > max(4 * model.grain, 0.015):
+        out.arrived = False  # its own body stopped it short, and no other way round was found
     return out
 
 
@@ -211,8 +213,10 @@ def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarr
 
     A look from a new side also shows bits of the robot the first look did
     not: the inside of a gap, the back of a part. Those hug the surface the
-    model has. Something that is not the robot stands out from it, and only
-    that is kept.
+    model has, or run on from it without a break. Something that is not the
+    robot stands out from it and stands apart from it, and only that is kept.
+    What a hand holds is joined to the hand, so it goes the same way: it is
+    not in the limb's way, it comes along.
     """
     moving = np.flatnonzero(np.isin(model.link, model.rides(model.chain(link)[0])))
     moving = moving[:: max(1, len(moving) // 400)]
@@ -223,6 +227,7 @@ def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarr
     if len(cloud) < 20:
         return np.zeros((0, 3))
     away = cKDTree(model.shape(here)).query(cloud)[0]
+    skin = cloud[away <= 4 * model.grain]
     other, away = cloud[away > 4 * model.grain], away[away > 4 * model.grain]
     if len(other) < 6:
         return np.zeros((0, 3))
@@ -233,8 +238,12 @@ def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarr
         return other
     tree = cKDTree(other)
     count, blob = connected_components(tree.sparse_distance_matrix(tree, 3 * model.grain), directed=False)
-    out = np.maximum.reduceat(away[np.argsort(blob)], np.searchsorted(np.sort(blob), np.arange(count)))  # how far each blob sticks out
-    other = other[out[blob] > 8 * model.grain]
+    order, first = np.argsort(blob), np.searchsorted(np.sort(blob), np.arange(count))
+    out = np.maximum.reduceat(away[order], first)  # how far each blob sticks out
+    keep = out > 8 * model.grain
+    if len(skin):  # and how near it comes to what is plainly the robot
+        keep &= np.minimum.reduceat(cKDTree(skin).query(other)[0][order], first) > 3 * model.grain
+    other = other[keep[blob]]
     return other[:: max(1, len(other) // 4000)]
 
 

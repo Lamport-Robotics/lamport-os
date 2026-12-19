@@ -129,6 +129,15 @@ class SimBody:
         if self.things:
             self._grasp()
 
+    def fits(self, ticks) -> bool:
+        """For a bench that has to set a fair task: could the robot be in this pose at all? Nothing is moved."""
+        d, q = self._d, self._d.qpos.copy()
+        goal = self._home + (np.round(np.asarray(ticks, float)) - self._zero) / self._per
+        ok = bool(np.all(goal >= self._lo - 1e-9) and np.all(goal <= self._hi + 1e-9)) and self._put(self._adr, goal) is None
+        d.qpos[:] = q
+        mujoco.mj_forward(self._m, d)
+        return ok
+
     def _put(self, adr, q):
         """Set some joints. None if nothing new is touching; otherwise whether what is touching is a loose thing."""
         m, d = self._m, self._d
