@@ -172,7 +172,7 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
                 return {"has_hold_of_something": True, "why": f"{limb.name} already holds something and has not moved. put sets it down, close with shut 0 lets it go"}
             if wide > 1.25 * limb.hand.width:  # with room for what a look gets wrong: no use going there
                 return {"has_hold_of_something": False, "why": f"it is {wide * 1e3:.0f} mm wide there and {limb.name} opens to {limb.hand.width * 1e3:.0f} mm. look says which hands fit a thing"}
-            if robot.take(limb, a["at"], float(a.get("wide", 0.0))):
+            if robot.take(limb, a["at"], wide):
                 return {"has_hold_of_something": True}
             shut = robot.grip(limb) > 0.5  # it opens before it goes over a place: shut now, it came down and closed
             why = "the hand came down there and shut on nothing. Give the top of the thing as look reports it" if shut else "no way was found to get the hand over that place"
@@ -180,7 +180,9 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
         if name == "put":
             if limb.name not in robot.holding:  # a brain that let go by mistake should hear of it, not watch an empty hand set nothing down
                 return {"put_down": False, "why": f"{limb.name} is not holding anything: its fingers did not stop on something the last time they shut. Use take first"}
-            return {"put_down": robot.put(limb, a["at"])}
+            if robot.put(limb, a["at"]):
+                return {"put_down": True}
+            return {"put_down": False, "why": f"no way was found to get {limb.name} over that place. It still holds the thing"}
     except StopIteration:
         return {"error": f"no limb called {a.get('limb')!r}. They are: {[x.name for x in robot.limbs]}"}
     except ValueError as e:  # said in words where it was raised
