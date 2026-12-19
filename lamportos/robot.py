@@ -249,7 +249,32 @@ class Robot:
         h, ticks = limb.hand, self.body.read()
         ticks[h.joints] = np.round(h.open + float(np.clip(shut, 0, 1)) * (h.shut - h.open))
         go(self.body, self.model, ticks, fine=0.02)
+        # Fingers with motors of their own: the first one to touch need not hold the rest off. Each
+        # goes on alone until it is stopped too, and that is how a hand of many joints gets round a thing.
+        for _ in range(2):
+            went = False
+            for own in self._fingers(limb):
+                now = self.body.read()
+                if np.abs(now[own] - ticks[own]).max() > 1:
+                    goal = now.copy()
+                    goal[own] = ticks[own]
+                    go(self.body, self.model, goal, fine=0.02)
+                    went = went or np.abs(self.body.read()[own] - now[own]).max() > 1
+            if not went:
+                break
         return self.grip(limb)
+
+    def _fingers(self, limb: Limb) -> list:
+        """The motors of a hand, finger by finger. Nothing, if the fingers all go by the same ones."""
+        h, sets = limb.hand, []
+        for finger in h.fingers:
+            own = [j for j in self.model.motors(finger) if j in h.joints]  # from the palm out
+            for other in [o for o in sets if set(o) & set(own)]:
+                own = other + [j for j in own if j not in other]
+                sets.remove(other)
+            if own:
+                sets.append(own)
+        return sets if len(sets) > 1 else []
 
     def _settle(self, limb: Limb, shut: float, best: float, step=0.002) -> float:
         """Get both of two fingers that go together onto the thing between them.

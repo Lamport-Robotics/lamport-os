@@ -30,6 +30,8 @@ def test_it_finds_its_own_hand(robot):
     assert abs(hand.across @ hand.along) < 1e-6
     # shut brings the fingers together, as the model has them
     assert robot.limbs[0].hand is hand and robot.limbs[0].name == "hand0"
+    # each finger has a motor of its own, so each can go on shutting when the other has touched
+    assert sorted(robot._fingers(robot.limbs[0])) == sorted([j] for j in hand.joints)
 
 
 def test_the_hand_shuts_and_opens(robot):

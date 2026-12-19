@@ -72,6 +72,7 @@ def test_the_hand_is_two_fingers_and_one_motor(geared):
     assert len(hand.fingers) == 2 and len(hand.joints) == 1
     limb = robot.limbs[0]
     assert limb.hand is hand and len(limb.joints) == 3  # shoulder, elbow, turn: the gripper's motor is not the arm's
+    assert robot._fingers(limb) == []  # and with one motor there is no shutting one finger after the other
     robot.close(limb, 0)
     assert robot.grip(limb) < 0.05
     robot.close(limb, 1)
