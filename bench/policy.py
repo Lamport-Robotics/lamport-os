@@ -167,10 +167,21 @@ def _shown(args):
 
 
 def _tried(args):
+    """The same scenes twice: once with the rule itself choosing every move, once with the net that was shown the rule on one arm."""
     name, xml, path, weights, tries = args
     net, start = Net.load(weights), time.time()
-    rows = [r for r in (episode(xml, Model.load(path), 100 + seed, net) for seed in range(tries)) if r is not None]
+    rows = {}
+    for who, brain in (("rule", rule), ("net", net)):
+        rows[who] = [r for r in (episode(xml, Model.load(path), 100 + seed, brain) for seed in range(tries)) if r is not None]
     return name, rows, time.time() - start
+
+
+def _why(rows) -> list:
+    return [
+        "no scene" if not r["scene"] else "not seen" if not r["saw"] else "not started" if not r["start"] else f"off {r['off'] * 1e3:.0f} mm, {r['up'] * 1e3:+.0f} high"
+        for r in rows
+        if not r.get("done")
+    ]
 
 
 if __name__ == "__main__":
@@ -189,11 +200,23 @@ if __name__ == "__main__":
         names = [n for n in ZOO if (models / f"{n}.npz").exists()]
         jobs = [(n, str(root / ZOO[n]), str(models / f"{n}.npz"), str(out / "policy.npz"), tries) for n in names]
         table = {}
-        for name, rows, took in pool.map(_tried, jobs):
-            if not rows:
+        for name, both, took in pool.map(_tried, jobs):
+            if not both["rule"]:
                 continue  # no two-finger hand on an arm
-            done = sum(bool(r.get("done")) for r in rows)
-            why = ["no scene" if not r["scene"] else "not seen" if not r["saw"] else "not started" if not r["start"] else f"off {r['off'] * 1e3:.0f} mm, {r['up'] * 1e3:+.0f} high" for r in rows if not r.get("done")]
-            table[name] = rows
-            print(f"{name:18s} {'taught on' if name == train else 'never driven':12s} carried {done} of {len(rows)}" + (f"; {why}" if why else "") + f"; {took:.0f} s", flush=True)
+            table[name] = both
+            if not any(r["scene"] for r in both["rule"]):
+                print(f"{name:18s} no place to try", flush=True)
+                continue
+            text = f"{name:18s} {'taught on' if name == train else 'never driven':12s}"
+            for who, rows in both.items():
+                done = sum(bool(r.get("done")) for r in rows)
+                why = _why(rows)
+                text += f" {who} carried {done} of {len(rows)}" + (f" {why}" if why else "") + ";"
+            print(f"{text} {took:.0f} s", flush=True)
     (out / "policy.json").write_text(json.dumps(table))
+    arms = {n: b for n, b in table.items() if any(r["scene"] for r in b["rule"])}
+    for who in ("rule", "net"):
+        done = [sum(bool(r.get("done")) for r in b[who]) for b in arms.values()]
+        tries_ = [len(b[who]) for b in arms.values()]
+        print(f"{who}: {sum(done)} of {sum(tries_)} carries on {len(arms)} arms, every one on {sum(d == t for d, t in zip(done, tries_, strict=True))} of them")
+
