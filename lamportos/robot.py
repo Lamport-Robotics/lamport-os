@@ -32,21 +32,21 @@ class Limb:
 
 class Robot:
     def __init__(self, body: Body, model: Model):
-        self.body, self.model = body, model
+        self.body, self.model = model.wire(body), model
         self.hands = hands(model)
         self.limbs, fingers = [], set()
         self.holding = {}  # the limbs whose hand shut on something, by name: where in the hand the thing sits, off the spot the fingers meet at
         for h in self.hands:
             if h.palm >= 0:  # a hand on the end of something: the spot between its fingers is what gets moved about
-                self.limbs.append(Limb(f"hand{len(self.limbs)}", h.palm, h.centre, model.chain(h.palm), h))
+                self.limbs.append(Limb(f"hand{len(self.limbs)}", h.palm, h.centre, model.motors(h.palm), h))
                 fingers |= set(h.fingers)
         ends = model.tips()
         for link, point in ends:
             if link not in fingers:
-                self.limbs.append(Limb(f"limb{len(self.limbs)}", link, point, model.chain(link)))
+                self.limbs.append(Limb(f"limb{len(self.limbs)}", link, point, model.motors(link)))
         for link, point in ends:  # fingers can be told where to go one by one as well
             if link in fingers:
-                self.limbs.append(Limb(f"finger{len(self.limbs)}", link, point, model.chain(link)))
+                self.limbs.append(Limb(f"finger{len(self.limbs)}", link, point, model.motors(link)))
 
     @classmethod
     def learn(cls, body: Body, say=None) -> "Robot":
@@ -79,6 +79,7 @@ class Robot:
                 rides_on=int(m.parent[j]) if m.parent[j] >= 0 else None,
                 **dict(zip(("lowest", "highest"), _round(sorted((m.lo[j] * m.per_tick[j], m.hi[j] * m.per_tick[j]))), strict=True)),
                 finest_step=_round(unit[j]),
+                **({} if m.drive[j] == j else {"moves_with": int(m.drive[j])}),  # no motor of its own: it goes when that joint goes
             )
             for j in m._order
         ]
@@ -115,7 +116,7 @@ class Robot:
     def joints(self, ticks=None) -> np.ndarray:
         """Every joint, in radians or metres from the pose it was switched on in."""
         ticks = self.body.read() if ticks is None else np.asarray(ticks, float)
-        return (ticks - self.model.home) * self.model.per_tick
+        return (ticks - self.model.home)[self.model.drive] * self.model.per_tick
 
     def where(self, limb, ticks=None):
         """Where a limb's point is and how its part is turned since the start, going by the motors."""
@@ -305,9 +306,10 @@ class Robot:
         ticks = self.body.read()
         if isinstance(joints, dict):
             for j, value in joints.items():
-                ticks[int(j)] = self.model.home[int(j)] + value / self.model.per_tick[int(j)]
+                motor = int(self.model.drive[int(j)])
+                ticks[motor] = self.model.home[motor] + value / self.model.per_tick[int(j)]
         else:
-            known = self.model.known
+            known = self.model.known & (self.model.drive == np.arange(len(self.model.drive)))  # the ones with a motor of their own
             ticks[known] = (self.model.home + np.asarray(joints, float) / np.where(known, self.model.per_tick, 1))[known]
         return go(self.body, self.model, np.round(ticks))
 

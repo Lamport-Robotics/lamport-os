@@ -47,6 +47,7 @@ def reach(body: Body, model: Model, link: int, point, target, turn=None, looks=2
     is taken along, not gone around. poses, if given, are the motor
     positions to end up in, for whoever has already chosen them.
     """
+    body = model.wire(body)
     each = each or (lambda *_: None)
     target = np.asarray(target, float)
     way, blocked, arrived, things = _get_there(body, model, link, point, target, turn, each, skip, poses)
@@ -161,7 +162,7 @@ def _push(body: Body, model: Model, link: int, point, target, turn, each, chosen
     What stops the limb here is the robot, and the model knows that surface
     too roughly to plan a way around it. It can only try.
     """
-    blocked, way, chain = 0, None, model.chain(link)
+    blocked, way, chain = 0, None, model.motors(link)
     # all joints together first, then one at a time: far end first, base first, and other orders
     orders, mix = [None], np.random.default_rng(0)
     some = [list(o) for o in permutations(chain)] if len(chain) <= 3 else [[int(j) for j in mix.permutation(chain)] for _ in range(4)]
@@ -218,6 +219,7 @@ def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarr
     What a hand holds is joined to the hand, so it goes the same way: it is
     not in the limb's way, it comes along.
     """
+    body = model.wire(body)
     moving = np.flatnonzero(np.isin(model.link, model.rides(model.chain(link)[0])))
     moving = moving[:: max(1, len(moving) // 400)]
     spots = np.vstack([model.shape(pose, moving) for pose in [here] + list(goals[:4])])
@@ -255,7 +257,8 @@ def go(body: Body, model: Model, ticks, each=None, order=None, fine=0.1, halt=Fa
     push at the end, when the rest are out of its way. With halt nothing is
     pushed: the move ends where the first motor is held up.
     """
-    ticks = np.asarray(ticks, float)
+    body = model.wire(body)
+    ticks = np.asarray(ticks, float)[model.drive]  # a part that goes by another's motor is wherever that motor is sent
     for motors in [[m] for m in order] if order else [slice(None)]:
         start = body.read()
         goal = start.copy()
@@ -282,6 +285,7 @@ def find(body: Body, model: Model, link: int, ticks):
     Returns the rigid motion from where the model puts that part to where the
     cameras see it, or None if the two cannot be matched.
     """
+    body = model.wire(body)
     pick = np.flatnonzero(np.isin(model.link, model.rides(link)))
     if len(pick) < 30:
         return None

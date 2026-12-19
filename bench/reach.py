@@ -32,7 +32,7 @@ def trial(body, model, per_limb=10, seed=0, say=None, turn=False) -> list:
     rng, rows = np.random.default_rng(seed), []
     body.reset()
     for link, point in model.tips():
-        chain = model.chain(link)
+        chain = model.motors(link)
         now = body.follow(point, turns=True)  # the answer sheet: where that point really is, and how its part is turned
         for _ in range(per_limb):
             target, facing = shown(body, model, chain, now, rng)

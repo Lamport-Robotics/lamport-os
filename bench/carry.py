@@ -30,7 +30,7 @@ def scene(model: Model, hand, seed=0, most=4000, fits=None, within=None):
     fits, if given, says whether the real robot could be in a pose at all: a
     task set where it would have to pass through itself is not a task.
     """
-    rng, chain = np.random.default_rng(seed), model.chain(hand.palm)
+    rng, chain = np.random.default_rng(seed), model.motors(hand.palm)
     planner = Robot(None, model)
     limb = next(x for x in planner.limbs if x.hand and x.hand.palm == hand.palm)
     # how far the fingers stick out past the spot they close on

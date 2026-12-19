@@ -23,9 +23,9 @@ class Room:
     """What one limb has to keep clear of."""
 
     def __init__(self, model: Model, link: int, start, things):
-        self.model, self.chain = model, model.chain(link)
+        self.model, self.chain = model, model.motors(link)
         self.start = np.asarray(start, float)
-        moving = np.flatnonzero(np.isin(model.link, model.rides(self.chain[0])))
+        moving = np.flatnonzero(np.isin(model.link, model.rides(model.chain(link)[0])))
         if len(moving) > 1200:
             moving = np.random.default_rng(0).choice(moving, 1200, replace=False)
         self._moving = moving

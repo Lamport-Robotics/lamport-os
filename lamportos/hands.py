@@ -37,6 +37,11 @@ class Hand:
         return {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in self.__dict__.items()}
 
 
+def _motors(model: Model, joints) -> list:
+    """The motors behind some joints, each once."""
+    return list(dict.fromkeys(int(model.drive[j]) for j in joints))
+
+
 def hands(model: Model) -> list:
     ends = [link for link, _ in model.tips()]
     chains = {e: model.chain(e) for e in ends}
@@ -47,9 +52,10 @@ def hands(model: Model) -> list:
             fa, fb = chains[a][n:], chains[b][n:]
             if not (0 < len(fa) <= MOST and 0 < len(fb) <= MOST):
                 continue
-            got = _meet(model, a, _patch(model, a), b, _patch(model, b), fa + fb)
+            turned = _motors(model, fa + fb)  # one motor, if it moves both fingers
+            got = _meet(model, a, _patch(model, a), b, _patch(model, b), turned)
             if got:
-                pairs.setdefault(chains[a][n - 1] if n else -1, []).append(((a, b), fa + fb, got))
+                pairs.setdefault(chains[a][n - 1] if n else -1, []).append(((a, b), turned, got))
     out, fingers = [], set()
     for palm, found in pairs.items():
         out.append(_hand(model, palm, found))
@@ -65,12 +71,12 @@ def hands(model: Model) -> list:
         # wide for its length: a part that only brushes past its neighbour as it turns is no jaw
         out_ = np.linalg.norm(mine - seam, axis=1)
         there = other[np.linalg.norm(other - seam, axis=1) > 0.25 * out_.max()]
-        got = _meet(model, a, _some(mine[out_ >= 0.75 * out_.max()]), palm, _some(there, 600), [chains[a][-1]])
+        got = _meet(model, a, _some(mine[out_ >= 0.75 * out_.max()]), palm, _some(there, 600), _motors(model, chains[a][-1:]))
         if not got or got["wide"] < 0.3 * out_.max():
             continue
         # A jaw is stopped by what it closes on, so it is shut at one end of its travel. A part that
         # comes close to another half way round and goes on is passing by.
-        j = chains[a][-1]
+        j = int(model.drive[chains[a][-1]])
         lo, hi = model.home[j] + np.ceil(model.lo[j]), model.home[j] + np.floor(model.hi[j])
         if min(got["shut"][0] - lo, hi - got["shut"][0]) > 0.15 * (hi - lo):
             continue
@@ -79,7 +85,7 @@ def hands(model: Model) -> list:
         root = _seam(model, palm, chains[a][-3] if len(chains[a]) > 2 else -1) if palm >= 0 else None
         if root is not None and np.linalg.norm(got["spots"][1] - root) <= np.linalg.norm(seam - root):
             continue
-        out.append(_hand(model, palm, [((a,), [chains[a][-1]], got)]))
+        out.append(_hand(model, palm, [((a,), _motors(model, chains[a][-1:]), got)]))
     return sorted(out, key=lambda h: h.width)
 
 
@@ -91,7 +97,7 @@ def _seam(model: Model, link: int, parent: int):
     tree, far = cKDTree(other), np.zeros(len(mine))
     for at in np.linspace(np.ceil(model.lo[link]), np.floor(model.hi[link]), 5):
         ticks = model.home.copy()
-        ticks[link] += at
+        ticks[model.drive[link]] += at
         frames = model.frames(ticks)
         far = np.maximum(far, tree.query(apply(np.linalg.inv(frames[parent]) @ frames[link], mine))[0])
     return np.median(mine[far < 3 * model.grain], 0) if (far < 3 * model.grain).sum() >= 5 else None

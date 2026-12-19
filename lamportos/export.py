@@ -45,13 +45,16 @@ def export(model: Model, folder, name="robot") -> Path:
         p = int(model.parent[j])
         lo, hi = sorted((model.lo[j] * model.per_tick[j], model.hi[j] * model.per_tick[j]))
         kind = "revolute" if model.hinge[j] else "prismatic"
+        motor = int(model.drive[j])
+        # a part with no motor of its own goes as another joint goes: so much of its own motion for each unit of that one's
+        mimic = "" if motor == j else f'    <mimic joint="joint{motor}" multiplier="{model.per_tick[j] / model.per_tick[motor]:.9f}" offset="0"/>\n'
         out.append(
             f'  <joint name="joint{j}" type="{kind}">\n'
             f'    <parent link="{link(p)}"/>\n    <child link="{link(j)}"/>\n'
             f'    <origin xyz="{_txt(at[j] - at[p])}" rpy="0 0 0"/>\n    <axis xyz="{_txt(model.axis[j])}"/>\n'
-            f'    <limit lower="{lo:.6f}" upper="{hi:.6f}" effort="0" velocity="0"/>\n  </joint>'
+            f'    <limit lower="{lo:.6f}" upper="{hi:.6f}" effort="0" velocity="0"/>\n{mimic}  </joint>'
         )
-        rows.append(dict(joint=f"joint{j}", motor=j, kind=kind, ticks_at_zero=float(model.home[j]), per_tick=float(model.per_tick[j]), lower=float(lo), upper=float(hi)))
+        rows.append(dict(joint=f"joint{j}", motor=motor, kind=kind, ticks_at_zero=float(model.home[motor]), per_tick=float(model.per_tick[j]), lower=float(lo), upper=float(hi)))
     out.append("</robot>\n")
     path = folder / f"{name}.urdf"
     path.write_text("\n".join(out))

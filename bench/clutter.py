@@ -30,7 +30,7 @@ def trial(body, model, per_limb=10, seed=0, say=None, eyes=True) -> list:
     if not eyes:
         hands.look_out = lambda *_: np.zeros((0, 3))
     for link, point in model.tips():
-        chain = model.chain(link)
+        chain = model.motors(link)
         body.scatter([])
         body.reset()
         now = body.follow(point, turns=True)

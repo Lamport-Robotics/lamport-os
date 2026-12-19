@@ -103,7 +103,7 @@ def main(path, keep, out, azim=-60, elev=15, per_limb=1, seed=0, things=0):
     size = float(np.linalg.norm(model.cloud.max(0) - model.cloud.min(0)))
     plans, poses = [], [model.cloud[model.link >= 0]]
     for link, point in model.tips():
-        chain, now = model.chain(link), body.follow(point, turns=True)
+        chain, now = model.motors(link), body.follow(point, turns=True)
         for _ in range(per_limb):
             target, _, pose = shown(body, model, chain, now, rng, whole=True)
             places = strew(body, model, chain, now, pose, rng, size) if things else []

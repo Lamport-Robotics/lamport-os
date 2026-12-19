@@ -13,7 +13,7 @@ from scipy.spatial import cKDTree
 
 from .geometry import apply, slide, turn
 
-_KEPT = ("known", "hinge", "axis", "point", "per_tick", "lo", "hi", "parent", "home", "cloud", "link", "firm", "fine", "grain")
+_KEPT = ("known", "hinge", "axis", "point", "per_tick", "lo", "hi", "parent", "home", "cloud", "link", "firm", "fine", "grain", "drive")
 
 
 class Model:
@@ -24,6 +24,10 @@ class Model:
         self.axis, self.point = np.zeros((n, 3)), np.zeros((n, 3))
         self.per_tick, self.lo, self.hi = np.zeros(n), np.zeros(n), np.zeros(n)
         self.parent = np.full(n, -1)
+        # A motor can move more than one part. The further ones are joints like any other, numbered
+        # after the motors, and drive says which motor each joint goes by. Their own places in a
+        # list of motor positions are never read: they are where their motor is.
+        self.drive = np.array([j.motor if getattr(j, "drive", None) is None else j.drive for j in skeleton.joints])
         for j in skeleton.joints:
             if j.seen:
                 self.axis[j.motor], self.point[j.motor], self.per_tick[j.motor] = j.axis, j.point, j.per_tick
@@ -73,7 +77,7 @@ class Model:
     def load(cls, path):
         self, data = cls.__new__(cls), np.load(path)
         for k in _KEPT:
-            setattr(self, k, data[k])
+            setattr(self, k, data[k] if k in data else np.arange(len(data["home"])))  # only drive can be missing, from before a motor could move two parts
         self.grain = float(self.grain)
         self.clock = json.loads(str(data["clock"])) if "clock" in data else None
         self._sort()
@@ -87,6 +91,14 @@ class Model:
             link = self.parent[link]
         return out[::-1]
 
+    def motors(self, link: int) -> list:
+        """The motors that move a link, base first, each once."""
+        return list(dict.fromkeys(int(self.drive[j]) for j in self.chain(link)))
+
+    def wire(self, body):
+        """A robot as the model counts it: a place for every joint, where the robot has one for every motor."""
+        return body if body is None or body.motors == len(self.drive) else _Wired(body, self.drive)
+
     def rides(self, link: int) -> list:
         """A link and everything that rides on it."""
         return [int(j) for j in self._order if link in self.chain(j)]
@@ -96,7 +108,7 @@ class Model:
 
     def frames(self, ticks) -> dict:
         """How each link has moved from the start pose, for these motor positions."""
-        amount, out = (np.asarray(ticks, float) - self.home) * self.per_tick, {-1: np.eye(4)}
+        amount, out = (np.asarray(ticks, float) - self.home)[self.drive] * self.per_tick, {-1: np.eye(4)}
         for j in self._order:
             out[int(j)] = out[int(self.parent[j])] @ self._motion(j, amount[j])
         return out
@@ -166,6 +178,9 @@ class Model:
 
     def _tip(self, chain, amount, point):
         """A point at the end of a chain: where it is, how the part is turned, and how both change with each joint."""
+        chain, gear = chain if isinstance(chain, tuple) else (chain, None)
+        if gear is not None:  # some joints go by the same motor: amount is per motor, and each joint takes its share
+            amount = gear @ amount
         T, cols = np.eye(4), []
         for j, a in zip(chain, amount, strict=True):
             cols.append((T[:3, :3] @ self.axis[j], apply(T, self.point[j])))
@@ -173,7 +188,7 @@ class Model:
         x = apply(T, point)
         J = np.array([np.cross(w, x - o) if self.hinge[j] else w for j, (w, o) in zip(chain, cols, strict=True)]).T
         W = np.array([w if self.hinge[j] else np.zeros(3) for j, (w, _) in zip(chain, cols, strict=True)]).T
-        return x, J, T[:3, :3], W
+        return (x, J, T[:3, :3], W) if gear is None else (x, J @ gear, T[:3, :3], W @ gear)
 
     def _miss(self, chain, amount, point, target, turn, arm):
         """What is left to go, as one vector, and how it changes with each joint.
@@ -227,7 +242,14 @@ class Model:
         that get there, the one that moves the joints least comes first.
         """
         start = self.home.copy() if start is None else np.asarray(start, float).copy()
-        chain = self.chain(link)
+        links = self.chain(link)
+        chain = self.motors(link)  # what there is to solve for: one number a motor
+        gear = links
+        if chain != links:
+            share = np.zeros((len(links), len(chain)))
+            for i, j in enumerate(links):
+                share[i, chain.index(int(self.drive[j]))] = self.per_tick[j] / self.per_tick[self.drive[j]]
+            gear = (links, share)
         point, target = np.asarray(point, float), np.asarray(target, float)
         if turn is not None:
             turn = tuple(np.asarray(t, float) for t in turn) if isinstance(turn, tuple) else np.asarray(turn, float)
@@ -237,9 +259,9 @@ class Model:
         begin = np.clip((start[chain] - self.home[chain]) * unit, lo, hi)
         rng, found = np.random.default_rng(seed), []
         for k in range(tries):
-            amount = self._descend(chain, point, aim[0], begin if k == 0 else rng.uniform(lo, hi), lo, hi, *aim[1:])
+            amount = self._descend(gear, point, aim[0], begin if k == 0 else rng.uniform(lo, hi), lo, hi, *aim[1:])
             ticks = np.clip(np.round(amount / unit), np.ceil(self.lo[chain]), np.floor(self.hi[chain]))
-            ticks, miss = self._whole(chain, point, aim, ticks)
+            ticks, miss = self._whole(gear, chain, point, aim, ticks)
             travel = float((np.abs(ticks * unit - begin) / np.maximum(hi - lo, 1e-9)).sum())
             if not any(np.abs((ticks - other) * unit).max() < 0.05 for other, _, _ in found):
                 found.append((ticks, miss, travel))
@@ -252,11 +274,11 @@ class Model:
             out.append((full, miss))
         return out
 
-    def _whole(self, chain, point, aim, ticks):
+    def _whole(self, gear, chain, point, aim, ticks):
         """Motors take whole ticks. Nudge each one a tick either way while that brings the part closer."""
         unit = self.per_tick[chain]
         lo, hi = np.ceil(self.lo[chain]), np.floor(self.hi[chain])
-        miss = lambda t: float(np.linalg.norm(self._miss(chain, t * unit, point, *aim)[0]))
+        miss = lambda t: float(np.linalg.norm(self._miss(gear, t * unit, point, *aim)[0]))
         best = miss(ticks)
         for _ in range(4):
             better = False
@@ -274,6 +296,32 @@ class Model:
     def solve(self, link: int, point, target, start=None, turn=None):
         """The best of ways(): motor ticks, and the miss the model expects."""
         return self.ways(link, point, target, start, turn=turn)[0]
+
+
+class _Wired:
+    """A robot with a place for every joint of the model.
+
+    Where one motor moves two parts the model has two joints. Both read what
+    the motor reads. Only the motor's own place says where it goes.
+    """
+
+    def __init__(self, body, drive):
+        self.body, self.drive, self.motors = body, np.asarray(drive), len(drive)
+
+    def read(self) -> np.ndarray:
+        return np.asarray(self.body.read(), float)[self.drive]
+
+    def command(self, ticks) -> None:
+        self.body.command(np.asarray(ticks, float)[: self.body.motors])
+
+    def see(self, *where) -> np.ndarray:
+        return self.body.see(*where)
+
+    def __getattr__(self, name):
+        got = getattr(self.body, name)
+        if name in ("put", "fits"):  # what a simulated body takes motor positions for, besides command
+            return lambda ticks: got(np.asarray(ticks, float)[: self.body.motors])
+        return got
 
 
 def lean(turn, R: np.ndarray) -> np.ndarray:
