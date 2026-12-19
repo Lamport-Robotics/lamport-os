@@ -59,6 +59,26 @@ def test_let_go_and_it_comes_straight_down():
     assert np.allclose(at, [0, 0, 0.235], atol=2e-3)  # back on the shelf, and it did not go along with a finger
 
 
+def test_a_finger_that_is_in_what_it_holds_can_still_let_go():
+    body, to = make()
+    to(l=0.04, r=0.04)
+    assert body.held() == [1]
+    shut = body.read()
+    left, right = ([body._m.joint(j).name for j in body._jnt].index(n) for n in "lr")
+    # Set by hand a little further in than a servo would be let. A touch is never measured to the hair,
+    # and a finger that finds itself this deep must not be stuck there for good.
+    deep = shut.copy()
+    deep[left] += round(0.0006 * body._per[left])
+    body.put(deep)
+    assert body._depths()
+    to(l=0.001)  # it is still not let any deeper
+    assert np.abs(body.read() - deep).max() <= 1
+    to(l=-0.04, r=-0.04)
+    assert body.held() == []
+    assert (shut - body.read())[[left, right]].min() > 100  # both came off
+    assert np.allclose(body.thing(1), [0, 0, 0.235], atol=2e-3)
+
+
 def test_with_nothing_under_it_it_falls_to_the_floor():
     body, to = make()
     body.floor = 0.0

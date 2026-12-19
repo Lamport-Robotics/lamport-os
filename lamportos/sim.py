@@ -87,6 +87,7 @@ class SimBody:
             self._lead()
             mujoco.mj_forward(m, d)
         self._touching = self._contacts()
+        self._rest = {}  # how deep each touch was the last time the robot stood still
         self.knocks = {"own": 0, "things": 0}  # bench only: how often a servo was stopped, and by what
 
         # what the cameras can see: the visual geoms if the model separates them
@@ -181,11 +182,15 @@ class SimBody:
         mujoco.mj_kinematics(m, d)
         bumped = self._carry()
         mujoco.mj_collision(m, d)
-        new = self._contacts() - self._touching
+        # News is a touch that was not there, or one that has got deeper. A part that already rests on
+        # something can come off it, or it could never let go of what it held.
+        deep = self._depths()
+        new = {pair for pair, far in deep.items() if pair not in self._touching and far < self._rest.get(pair, 0.0) - 1e-5}
         if self._held:  # what holds a thing touches it, and that is not news
             grip = {frozenset((self._thing[i], part)) for i, h in self._held.items() for part in (h[0], h[2])}
             new = {pair for pair in new if frozenset(int(m.geom_bodyid[g]) for g in pair) not in grip}
         if not new and not bumped:
+            self._rest = deep
             return None
         return bool(bumped or any(m.body_mocapid[m.geom_bodyid[g]] >= 0 for pair in new for g in pair))
 
@@ -317,15 +322,22 @@ class SimBody:
         """Bench only. Where a thing is."""
         return self._d.mocap_pos[i].copy()
 
+    def _depths(self) -> dict:
+        """Every pair of shapes that are in each other by more than a millimetre, and how far."""
+        d, out = self._d, {}
+        for c in d.contact[: d.ncon]:
+            if c.dist < -1e-3:
+                out[(c.geom1, c.geom2)] = min(c.dist, out.get((c.geom1, c.geom2), 0.0))
+        return out
+
     def _contacts(self) -> set:
-        d = self._d
-        return {(c.geom1, c.geom2) for c in d.contact[: d.ncon] if c.dist < -1e-3}
+        return set(self._depths())
 
     def reset(self) -> None:
         """Scoring only. Put every joint back where it started, the way a person would by hand."""
         self._d.qpos[self._adr] = self._home
         self._lead()
-        self._held, self._loose = {}, []
+        self._held, self._loose, self._rest = {}, [], {}
         mujoco.mj_forward(self._m, self._d)
 
     def scatter(self, places) -> None:
@@ -349,6 +361,7 @@ class SimBody:
         self._d.qpos[self._adr] = self._home + (np.asarray(ticks, float) - self._zero) / self._per
         self._lead()
         mujoco.mj_forward(self._m, self._d)
+        self._rest = self._depths()
 
     def follow(self, points, turns=False):
         """Scoring only. Glue points to the parts they sit on now; the result says where they are later.
