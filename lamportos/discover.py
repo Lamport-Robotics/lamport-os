@@ -815,6 +815,10 @@ def _grow(eyes: _Eyes, motor: int, sign: int):
         step *= 2
     eyes.go({})
     if found and found["big"] and _holds(eyes, motor, found):
+        if not sure:
+            # No two looks told the same story: the joint was stopped before a second one could.
+            # That may be all there is this way, but it is never plenty. The other way gets its turn.
+            found["size"] = min(found["size"], 0.99)
         return found, hint
     return None, hint
 
@@ -872,6 +876,15 @@ def _verdict(joint: Joint, pts: np.ndarray):
             yes[inside] &= joint.stayed.query(pts[inside])[0] > 0.5 * near
     if joint.whole:  # nothing outside its view moves with it
         no[~inside] = True
+    elif not inside.all() and not joint.pose:
+        # Its part may run on out of its view. But the whole robot was looked at with this motor at
+        # its furthest, and what is still in its place there, with nothing where this joint would
+        # have put it, was not carried. That look is too coarse to say that anything was.
+        top = view.top
+        got, tree = top.widest.get(joint.motor, (0, None))
+        if tree is not None:
+            out = pts[~inside]
+            no[~inside] = (tree.query(out)[0] < top.near) & (tree.query(apply(joint.motion(got), out))[0] > top.near)
     if joint.pose:
         # It was measured with other parts held aside. What was not in its view to begin with
         # is one of those, or was hidden behind one: it has nothing to say about either.
