@@ -47,6 +47,7 @@ class Joint:
     after: cKDTree = field(default=None, repr=False)  # the view once it had moved
     whole: bool = field(default=True, repr=False)  # the view held everything it carries
     pose: dict = field(default_factory=dict, repr=False)  # other motors held aside while it was measured
+    shown: tuple = field(default=None, repr=False)  # if its axis came from another pose: that pose and the measurement made there
     before: cKDTree = field(default=None, repr=False)  # the view before it moved, if others were held aside
     stayed: cKDTree = field(default=None, repr=False)  # points that left with it in one look and were back in another
 
@@ -460,8 +461,12 @@ def _probe(eyes: _Eyes, motor: int) -> Joint:
                 break
         eyes, best, hint = nearer, again, hint2
     eyes.go({})
-    if best is None:
-        return j
+    return j if best is None else _keep(eyes, j, best)
+
+
+def _keep(eyes: _Eyes, j: Joint, best) -> Joint:
+    """Write a measurement into its joint: how it moves, and what of this view it carries."""
+    motor = j.motor
     # A part that moves over its neighbour hides some of it, and what is hidden looks just like
     # what has left. But it was in plain view on the way there, and it is again with the joint
     # turned the other way. What any of those looks shows still in its place is not this joint's.

@@ -12,7 +12,7 @@ still from then on.
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .discover import Joint, Skeleton, _down, _Eyes, _frames, _mates, _probe, _verdict
+from .discover import Joint, Skeleton, _down, _Eyes, _frames, _keep, _mates, _probe, _refine, _verdict
 from .geometry import align, apply, inverse, screw
 
 ROUNDS = 4
@@ -67,6 +67,10 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
     state = _mend(joints, tests, fresh, part, say, last=True)
     _seat(joints, part, views, {m for m, v in state.items() if v == "holds"}, say)
     eyes.go({})
+    for j in _down(joints):
+        if j.shown is not None and state[j.motor] == "holds":
+            _again(eyes, joints, j, say)
+        j.shown = None
     for j in _down(joints):
         j.proved = state[j.motor] == "holds"
         if state[j.motor] == "fails":
@@ -303,6 +307,7 @@ def _mend(joints: list, tests: dict, fresh: dict, part: dict, say, last=False) -
             was = j.parent
             if new is not None:
                 j.kind, j.axis, j.point, j.per_tick = new
+                j.shown = shown
                 what.append("axis taken from another pose")
             if parent != was:
                 what.insert(0, f"rides on {'the base' if parent is None else parent}, not {'the base' if was is None else was}")
@@ -314,6 +319,39 @@ def _mend(joints: list, tests: dict, fresh: dict, part: dict, say, last=False) -
         if not changed:
             break
     return state
+
+
+def _again(eyes: _Eyes, joints: list, j, say) -> None:
+    """Measure again, in the start pose, what a joint carries whose axis had to come from another pose.
+
+    The first measurement was a poor one, or the axis would have stood, and
+    what it took for the joint's part is what the model would file under it.
+    By now it is known how the joint moves, and the other pose showed its
+    part. So the look can go straight to where that part lies, close up.
+    """
+    pose, f = j.shown
+    if not hasattr(f.eyes, "cloud") or f.moved is None or f.moved.sum() < 20:
+        return
+    pts = apply(inverse(_frames(joints, pose)[j.motor]), f.eyes.cloud[f.moved])  # that part, as it lies in the start pose
+    lo, hi = sorted((j.lo, j.hi))
+    side = hi if abs(hi) >= abs(lo) else lo
+    ticks = float(np.sign(side) * min(abs(side), 0.35 / abs(j.per_tick))) if j.kind == "hinge" else float(side)
+    if abs(ticks) < 1:
+        return
+    both = np.vstack([pts, apply(j.motion(ticks), pts)])  # the view has to hold the part before and after it moves
+    centre = (both.min(0) + both.max(0)) / 2
+    near = eyes.closer(centre, max(1.4 * float(np.linalg.norm(both - centre, axis=1).max()), 8 * eyes.grain))
+    if len(near.cloud) < 200:
+        return
+    fit, _ = _refine(near, j.motor, dict(T=j.motion(ticks), ticks=ticks, size=1.0), eyes.near)
+    if fit is None:
+        return
+    new = _keep(near, Joint(j.motor), fit)
+    eyes.go({})
+    if new.kind != j.kind or new.axis @ j.axis < np.cos(np.radians(3)):
+        return  # it tells another story than the one that held in every pose: that one stands
+    j.step, j.T, j.eyes, j.moved, j.after, j.stayed, j.whole = new.step, new.T, new.eyes, new.moved, new.after, new.stayed, new.whole
+    say(f"motor {j.motor}: what it carries measured again, close up")
 
 
 def _seat(joints: list, part: dict, views: list, sure: set, say) -> None:

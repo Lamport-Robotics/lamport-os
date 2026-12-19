@@ -49,6 +49,30 @@ def test_a_wrong_axis_does_not_get_through(learned):
     assert all(q.parent == truth["parent"][q.motor] for q in joints if q.seen and q.motor != j.motor)
 
 
+def test_a_joint_mended_from_another_pose_has_its_part_measured_again(learned):
+    """A first look poor enough to get the axis wrong got the part wrong with it, and the model files surface by that look."""
+    from lamportos.discover import Skeleton
+    from lamportos.geometry import screw
+    from lamportos.model import Model
+
+    def spoil(joints, truth):
+        j = joints[truth["name"].index("shoulder")]
+        j.axis = turn(np.cross(j.axis, [0.3, 0.5, 0.8]), np.zeros(3), 0.4)[:3, :3] @ j.axis
+        j.T = turn(j.axis, j.point, 0.2 * screw(j.T)[0])  # as a look from too far off has it: a fifth of the way, about the wrong line
+        few = np.flatnonzero(j.moved)[::40]
+        j.moved = np.zeros_like(j.moved)
+        j.moved[few] = True
+
+    joints, truth, said = again(learned, spoil)
+    _, skeleton = learned
+    j = joints[truth["name"].index("shoulder")]
+    assert j.seen and np.degrees(np.arccos(np.clip(j.axis @ truth["axis"][j.motor], -1, 1))) < 3
+    assert any(f"motor {j.motor}: what it carries measured again" in line for line in said)
+    was = Model(skeleton)
+    now = Model(Skeleton(joints, skeleton.cloud, skeleton.grain, skeleton.looks, skeleton.home, skeleton.clock))
+    assert (now.link == j.motor).sum() > 0.5 * (was.link == j.motor).sum()
+
+
 def test_a_slider_on_a_slider_is_hung_where_its_part_was_seen():
     """It moves the same way whichever of the two carries it. Where its part is once both have moved does not."""
     from scipy.spatial import cKDTree
