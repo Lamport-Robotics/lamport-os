@@ -1,6 +1,7 @@
 """Film a learned model sending its limbs to points in space.
 
     python bench/film.py path/to/robot.xml model.npz out.gif [azimuth] [elevation] [reaches per limb] [seed] [things]
+    python bench/film.py path/to/robot.xml model.npz out.gif carry [azimuth] [elevation] [seed]
 
 Every frame is what the cameras see at that moment. The colours are the
 model's: each point takes the colour of the joint the model says carries the
@@ -9,6 +10,8 @@ the simulator's: how far the end of the limb really is from the target.
 With things, that many loose objects are put down around each reach, one of
 them on the straight way to the target. What the model cannot place on the
 robot is drawn pale.
+With carry it is the can going from one shelf to the other, as bench/carry.py
+sets it, and the number is how far the can is from where it should end up.
 Needs ffmpeg for a small file; falls back to Pillow.
 """
 import shutil
@@ -141,7 +144,50 @@ def main(path, keep, out, azim=-60, elev=15, per_limb=1, seed=0, things=0):
     film.write(out)
 
 
+def carry(path, keep, out, azim=-60, elev=15, seed=0, every=3):
+    """The can from one shelf to the other. Every few commands the robot is sent, one frame."""
+    from bench.carry import scene
+    from lamportos.brain import call
+    from lamportos.robot import Robot
+
+    model = Model.load(keep)
+    hand = next(h for h in Robot(None, model).hands if h.palm >= 0)
+    sc = scene(model, hand, seed, fits=model.wire(SimBody(path)).fits)
+    body = SimBody(path, things=sc["things"])
+    body.scatter(sc["places"])
+    bot = Robot(body, model)
+    film = Film(bot.body, model, azim, elev)  # the body as the model reads it: a place for every joint
+    want = sc["goal"] - [0, 0, sc["tall"] / 2]
+    film.room(np.vstack([model.cloud[model.link >= 0], *[np.array(p[:3])[None] for p in sc["places"]], sc["goal"][None] + [[0, 0, 0.15]]]))
+    film.span *= 1.25  # the arm swings out past both shelves on its way
+    send, sent = body.command, [0]
+
+    def command(ticks):
+        send(ticks)
+        sent[0] += 1
+        if sent[0] % every == 0:
+            film.shoot(want, body.thing(2))
+
+    film.shoot(want, body.thing(2), repeat=10)
+    body.command = command
+    limb = next(x["name"] for x in call(bot, "describe")["limbs"] if "hand" in x)
+    seen = call(bot, "look")["things"]
+    near = min(seen, key=lambda t: np.linalg.norm(np.array(t["top"]) - sc["top"]))
+    took = call(bot, "take", {"limb": limb, "at": near["top"], "wide": near["top_wide"]})["has_hold_of_something"]
+    if took:
+        call(bot, "put", {"limb": limb, "at": sc["goal"].tolist()})
+    call(bot, "home")
+    body.command = send
+    film.shoot(want, body.thing(2), repeat=14)
+    print(f"took it {took}, the can {np.linalg.norm(body.thing(2) - want) * 1e3:.1f} mm from where it should be, {film.count} frames")
+    film.write(out)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 4 and sys.argv[4] == "carry":
+        nums = [float(v) for v in sys.argv[5:7]]
+        carry(sys.argv[1], sys.argv[2], sys.argv[3], *nums, *[int(v) for v in sys.argv[7:8]])
+        sys.exit()
     nums = [float(v) for v in sys.argv[4:6]]
     more = [int(v) for v in sys.argv[6:9]]
     main(sys.argv[1], sys.argv[2], sys.argv[3], *nums, *more)
