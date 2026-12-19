@@ -33,8 +33,8 @@ IN_WORDS = (
 )
 
 
-def ask(url, model, messages, tools=None) -> dict:
-    body = {"model": model, "messages": messages, "temperature": 0}
+def ask(url, model, messages, tools=None, warmth=0.0) -> dict:
+    body = {"model": model, "messages": messages, "temperature": warmth}
     if tools:
         body["tools"] = tools
     else:
@@ -49,9 +49,24 @@ def ask(url, model, messages, tools=None) -> dict:
 def run(robot: Robot, task: str, model: str, url="http://localhost:11434/v1", turns=30, say=print, taught=True) -> str:
     listed = "\n".join(json.dumps({"name": t["name"], "what": t["description"], "args": t["input_schema"]["properties"]}) for t in tools("anthropic"))
     messages = [{"role": "system", "content": SYSTEM if taught else SYSTEM + IN_WORDS + listed}, {"role": "user", "content": task}]
+    last, same = None, 0
+
+    def do(name, args):
+        """One tool call, and what it gave back."""
+        nonlocal last, same
+        got = call(robot, name, args)
+        same = same + 1 if (name, json.dumps(args, sort_keys=True), json.dumps(got)) == last else 0
+        last = (name, json.dumps(args, sort_keys=True), json.dumps(got))
+        say(f"{name}({json.dumps(args)}) -> {json.dumps(got)[:200]}")
+        return got
+
     for _ in range(turns):
+        if same >= 2:
+            # A small model at temperature 0 can get stuck asking the same thing for ever. It is told, and
+            # the next answer is drawn a little less strictly, which is what gets it out.
+            messages.append({"role": "user", "content": "You have made that same call three times and the answer does not change. Do the next step of the task, or say what stops you."})
         try:
-            reply = ask(url, model, messages, tools("openai") if taught else None)
+            reply = ask(url, model, messages, tools("openai") if taught else None, warmth=0.7 if same >= 2 else 0.0)
         except urllib.error.HTTPError as e:
             if taught and e.code == 400:  # this model takes no tools: start again and tell it in words
                 return run(robot, task, model, url, turns, say, taught=False)
@@ -62,9 +77,11 @@ def run(robot: Robot, task: str, model: str, url="http://localhost:11434/v1", tu
                 return reply.get("content") or ""
             for c in reply["tool_calls"]:
                 name, args = c["function"]["name"], c["function"]["arguments"]
-                got = call(robot, name, json.loads(args) if isinstance(args, str) else args)
-                say(f"{name}({json.dumps(args) if not isinstance(args, str) else args}) -> {json.dumps(got)[:200]}")
-                messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": json.dumps(got)})
+                try:
+                    args = json.loads(args) if isinstance(args, str) else args
+                except ValueError:
+                    args = {}
+                messages.append({"role": "tool", "tool_call_id": c.get("id", name), "content": json.dumps(do(name, args))})
             continue
         try:
             want = json.loads(reply.get("content") or "")
@@ -75,9 +92,7 @@ def run(robot: Robot, task: str, model: str, url="http://localhost:11434/v1", tu
                 return str(want["say"])
             messages.append({"role": "user", "content": 'That was not one JSON object with "tool" or "say" in it. Answer again.'})
             continue
-        got = call(robot, want["tool"], want.get("args") or {})
-        say(f"{want['tool']}({json.dumps(want.get('args') or {})}) -> {json.dumps(got)[:200]}")
-        messages.append({"role": "user", "content": json.dumps(got)})
+        messages.append({"role": "user", "content": json.dumps(do(want["tool"], want.get("args") or {}))})
     return "ran out of turns"
 
 
