@@ -323,6 +323,8 @@ def find(body: Body, model: Model, link: int, ticks):
         # Cameras that stand still show a part no better than they did while it was learned. So a
         # look may nudge the model's idea of where the part is, and not carry it off somewhere else.
         fix, _ = align(thought, cloud, tree, np.eye(4), 3 * grain)
+        if np.median(np.linalg.norm(apply(fix, thought) - thought, axis=1)) > 3 * grain:
+            return None  # from afar a part can be slid a long way along itself and still fit: that is not a nudge
     else:
         fix, _ = align(thought, cloud, tree, np.eye(4), max(6 * grain, 0.2 * radius))
         fix, _ = align(thought, cloud, tree, fix, 3 * grain)
