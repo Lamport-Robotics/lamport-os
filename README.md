@@ -554,10 +554,10 @@ Everything in a row is with this camera: the skeleton, the model built from it, 
 
 ### Cameras on stands that nobody measured
 
-`TRIPODS` in `lamportos/sim.py` is what somebody with a robot on a bench can set up: two or three
-of the stereo cameras above, on stands round the robot, looking down on it by 35°. They are 2.2
+`TRIPODS` in `lamportos/sim.py` is what somebody with a robot on a bench can set up: one, two or
+three of the stereo cameras above, on stands round the robot, looking down on it by 35°. They are 2.2
 times the robot's reach from its middle, which is 0.6 m for the test arm, 0.7 m for the SO-101
-and 1.6 m for the Panda. They never move. Each gives its picture in its own frame, and nothing
+1.6 m for the Panda and 1.9 m for the G1. They never move. Each gives its picture in its own frame, and nothing
 is told about where any of them stands. With a floor and a wall, the robot stands on a floor
 20 mm under its lowest point and there is a wall three reaches behind it, and both are in every
 picture.
@@ -568,32 +568,41 @@ first camera: where it really stands, and how long it really reads its depths.
 
 | robot | cameras | floor and wall | the others put the robot's middle | parts found | right | axis off, median (worst) | hinge line off | reach with no look, median (95th, worst) | after one look |
 |---|---|---|---|---|---|---|---|---|---|
+| test arm | 1 | yes | | 5 of 5 | 5 | 0.09° (1.87°) | 0.53 mm (0.98) | 0.90 mm (1.69, 2.10) | 0.85 mm (1.97, 2.10) |
 | test arm | 2 | yes | 0.2 mm | 5 of 5 | 5 | 0.07° (0.66°) | 0.27 mm (0.52) | 0.33 mm (0.78, 0.83) | 0.32 mm (0.78, 0.83) |
 | test arm | 3 | yes | 0.2 and 0.2 mm | 5 of 5 | 5 | 0.06° (0.85°) | 0.26 mm (0.57) | 0.51 mm (0.77, 0.79) | 0.60 mm (1.29, 1.48) |
 | test arm | 2 | no | 0.3 mm | 5 of 5 | 5 | 0.11° (0.68°) | 0.21 mm (0.67) | 0.36 mm (0.92, 1.14) | 0.50 mm (1.15, 1.40) |
+| SO-101 | 1 | yes | | 6 of 6 | 6 | 0.10° (0.22°) | 0.16 mm (0.50) | 0.52 mm (1.39, 1.85) | 0.38 mm (1.37, 1.85) |
 | SO-101 | 2 | yes | 0.7 mm | 6 of 6 | 6 | 0.16° (0.43°) | 0.47 mm (0.63) | 0.96 mm (2.39, 2.74) | 1.09 mm (1.89, 1.95) |
 | SO-101 | 3 | yes | 0.4 and 0.6 mm | 6 of 6 | 6 | 0.11° (0.69°) | 0.40 mm (1.55) | 0.64 mm (2.53, 2.55) | 0.84 mm (2.14, 2.55) |
 | SO-101 | 2 | no | 0.2 mm | 6 of 6 | 6 | 0.12° (1.04°) | 0.31 mm (0.89) | 0.65 mm (1.27, 1.30) | 0.72 mm (1.31, 1.32) |
+| Franka Panda | 1 | yes | | 8 of 9 | 8 | 0.34° (1.07°) | 0.73 mm (2.07) | 4.41 mm (9.34, 9.74) | 4.41 mm (12.66, 12.79) |
 | Franka Panda | 2 | yes | 2.2 mm | 8 of 9 | 8 | 0.29° (2.39°) | 1.57 mm (4.10) | 4.41 mm (7.85, 8.04) | 3.86 mm (7.07, 7.63) |
 | Franka Panda | 3 | yes | 1.1 and 1.0 mm | 8 of 9 | 8 | 0.14° (1.86°) | 0.74 mm (5.72) | 3.31 mm (5.35, 5.53) | 3.39 mm (7.81, 8.40) |
 | Franka Panda | 3 | no | 1.4 and 1.3 mm | 8 of 9 | 8 | 0.30° (0.86°) | 0.69 mm (2.92) | 3.44 mm (11.97, 12.96) | 2.68 mm (10.53, 12.96) |
+| Unitree G1 | 3 | yes | 2.1 and 2.1 mm | 24 of 29 | 24 | 0.47° (2.77°) | 1.49 mm (5.16) | 4.93 mm (23.30, 47.79) | 2.85 mm (19.93, 47.79) |
 
-- The cameras are placed with 76 to 125 looks each and the robot is learned with 78 to 260 more.
-  Every joint of the two small arms is found, with the right kind and the right parent.
+- For the arms the cameras are placed with 76 to 132 looks each and the robot is learned with
+  78 to 260 more. The G1 takes 665 and 1081. Every joint of the two small arms is found, with
+  the right kind and the right parent.
+- One camera is enough for these arms. There is nothing to place then: it tells the robot from
+  the room, finds the floor, and its own frame is the frame. A robot with parts that hide behind
+  its own body from every side but one would not come out whole that way. None of these three
+  is one.
 - The Panda's second finger is not found. One motor moves both, and from 1.6 m a finger is a
   couple of hundred points. The arm reaches all the same. Whether it could still pick something
   up was not tried.
 - The cameras agree on where the robot is to 0.2 to 2.2 mm. Measured the other way, as where
-  each camera stands, they are 2.8 to 8.5 mm out. Most of that is not the placing. Each camera
+  each camera stands, they are 2.8 to 9.1 mm out. Most of that is not the placing. Each camera
   reads all its depths up to 0.2 % long or short, so two of them 1 to 2.7 m apart cannot both be
   right about where the other one is, and the robot does not care.
 - A small arm reaches to under a millimetre in the median with no look at all. The Panda is seen
   from 1.6 m, where one frame's depth noise is over 6 mm, and reaches 3 to 4 mm out.
-- A look buys nothing here. It is the same cameras from the same distance the robot was learned
-  at. The median after one look is the same or a little worse in seven of the nine rows. So
-  through cameras that stand still a look may only nudge the model, by three grains at most, and
-  one that wants more is not believed. Before that rule two Panda reaches in ten were carried
-  23 and 41 mm off by a look.
+- A look buys little here. It is the same cameras from the same distance the robot was learned
+  at. The median after one look is better by more than a tenth in four of the thirteen rows,
+  the G1's among them, and the same or worse in the rest. So through cameras that stand still
+  a look may only nudge the model, by three grains at most, and one that wants more is not
+  believed. Before that rule two Panda reaches in ten were carried 23 and 41 mm off by a look.
 - A part swinging over its neighbour hides a strip of it, and a camera that cannot look from a
   second side took that strip for a second part on the same motor, on 2 of 5 runs of the test
   arm. Through such cameras a second part now has to be a tenth the size of the first. 8 of 8
@@ -601,12 +610,13 @@ first camera: where it really stands, and how long it really reads its depths.
   one motor still came out with both, 2 runs of 2. A real second part smaller than a tenth of
   the first would be missed.
 - Not tried through these cameras: picking something up, a hand, and anything in the way.
-- The Unitree G1 through three of them: the cameras were placed, by 16 and 21 joints that two of
-  them both saw. Learning its 29 joints through them was still running when this was written,
-  and nothing is claimed for it.
+- A humanoid is past what three of these cameras show from 1.9 m. 24 of the G1's 29 joints are
+  found, where the camera that moves in finds all 29. The 24 are right. Its hands and feet land
+  5 mm from the point in the median and 48 mm at worst.
 - A camera that rides on the robot's own arm is not placed by any of this.
 
-Seed 0 throughout, at commit `34c9969`. One run a row.
+Seed 0 throughout, at commit `34c9969`, the one-camera rows at `968c9f6`. One run a row. The
+reaches are 20 for the test arm, 10 for the SO-101 and the Panda, and 40 for the G1.
 
 ## What is not solved
 
@@ -634,8 +644,9 @@ What it gets wrong in simulation:
 - **With a stereo camera** reaches are a millimetre or two out, a small hand is not measured well
   enough to use, and the Panda's second finger is 14 mm out for a reason not yet found.
 - **With cameras that stand still** there is no close look. A big arm seen from 1.6 m reaches
-  3 to 4 mm out and its second finger is not found. Picking something up has not been tried, and
-  a camera on the robot's own arm is not handled.
+  3 to 4 mm out and its second finger is not found. A humanoid seen from 1.9 m comes out with 24
+  of its 29 joints. Picking something up has not been tried, and a camera on the robot's own arm
+  is not handled.
 - **A camera carried by hand,** with nothing to line its pictures up, is not in these tables.
 
 What the simulation leaves out, and a real robot will not:
