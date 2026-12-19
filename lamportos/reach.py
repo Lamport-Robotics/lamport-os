@@ -9,7 +9,7 @@ from itertools import permutations
 
 import numpy as np
 from scipy.sparse.csgraph import connected_components
-from scipy.spatial import cKDTree
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 from .body import Body
 from .geometry import align, apply
@@ -107,7 +107,7 @@ def _get_there(body: Body, model: Model, link: int, point, target, turn, each, s
     chosen = [(np.asarray(p, float), float(np.linalg.norm(model.where(link, point, p) - target))) for p in poses or []]
     ways = chosen or _ways(model, link, point, target, start, turn)
     # look at where the limb is about to move: whatever is there and is not the robot has to be gone around
-    things = look_out(body, model, link, start, [w[0] for w in ways])
+    things = look_out(body, model, link, start, [w[0] for w in ways], bool(skip))
     if skip and len(things):
         things = things[np.linalg.norm(things - model.where(link, point, start), axis=1) > skip]
     if not len(things):
@@ -209,15 +209,16 @@ def _follow(body: Body, model: Model, path: list, each) -> int:
     return len(path)
 
 
-def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarray:
+def look_out(body: Body, model: Model, link: int, here, goals: list, carrying=False) -> np.ndarray:
     """Points the cameras see around a limb's way that are not the robot itself.
 
     A look from a new side also shows bits of the robot the first look did
     not: the inside of a gap, the back of a part. Those hug the surface the
-    model has, or run on from it without a break. Something that is not the
-    robot stands out from it and stands apart from it, and only that is kept.
-    What a hand holds is joined to the hand, so it goes the same way: it is
-    not in the limb's way, it comes along.
+    model has, or run on from it and stay inside the outline of the part they
+    run on from. Something that is not the robot stands out from it, and it
+    is kept even where it lies against the robot. Except with carrying: what
+    a hand holds is joined to the hand, so it is not in the limb's way, it
+    comes along.
     """
     body = model.wire(body)
     moving = np.flatnonzero(np.isin(model.link, model.rides(model.chain(link)[0])))
@@ -228,25 +229,44 @@ def look_out(body: Body, model: Model, link: int, here, goals: list) -> np.ndarr
     cloud = body.see(centre, radius)
     if len(cloud) < 20:
         return np.zeros((0, 3))
-    away = cKDTree(model.shape(here)).query(cloud)[0]
-    skin = cloud[away <= 4 * model.grain]
-    other, away = cloud[away > 4 * model.grain], away[away > 4 * model.grain]
+    shape = model.shape(here)
+    away, part = cKDTree(shape).query(cloud)
+    skin, far = cloud[away <= 4 * model.grain], away > 4 * model.grain
+    other, away, part = cloud[far], away[far], model.link[part[far]]
     if len(other) < 6:
         return np.zeros((0, 3))
     tree = cKDTree(other)
     crowd = tree.query_ball_point(other, 2 * model.grain, return_length=True) >= 6  # a stray point is noise, not a thing
-    other, away = other[crowd], away[crowd]
+    other, away, part = other[crowd], away[crowd], part[crowd]
     if not len(other):
         return other
     tree = cKDTree(other)
     count, blob = connected_components(tree.sparse_distance_matrix(tree, 3 * model.grain), directed=False)
     order, first = np.argsort(blob), np.searchsorted(np.sort(blob), np.arange(count))
-    out = np.maximum.reduceat(away[order], first)  # how far each blob sticks out
-    keep = out > 8 * model.grain
-    if len(skin):  # and how near it comes to what is plainly the robot
-        keep &= np.minimum.reduceat(cKDTree(skin).query(other)[0][order], first) > 3 * model.grain
+    keep = np.maximum.reduceat(away[order], first) > 8 * model.grain  # how far each blob sticks out
+    if len(skin):  # and where it comes up against what is plainly the robot
+        touch = cKDTree(skin).query(other)[0] <= 3 * model.grain
+        for b in np.unique(blob[touch & keep[blob]]):
+            mine = blob == b
+            keep[b] = not carrying and not _within(other[mine], shape, model.link, np.unique(part[mine & touch]), 2 * model.grain)
     other = other[keep[blob]]
     return other[:: max(1, len(other) // 4000)]
+
+
+def _within(points, shape, link, parts, margin) -> bool:
+    """Do these points lie inside the outline of one of these parts of the robot? The outline is the
+    part's surface with its hollows filled in, which is where a side of it that was never seen has to be."""
+    for p in parts:
+        own = shape[link == p]
+        if len(own) < 8:
+            continue
+        try:
+            faces = ConvexHull(own, qhull_options="QJ").equations
+        except QhullError:
+            continue  # a part with no thickness has no inside
+        if ((points @ faces[:, :3].T + faces[:, 3]).max(1) <= margin).mean() > 0.9:
+            return True
+    return False
 
 
 def go(body: Body, model: Model, ticks, each=None, order=None, fine=0.1, halt=False) -> bool:
