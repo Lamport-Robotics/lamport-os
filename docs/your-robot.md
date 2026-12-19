@@ -69,7 +69,7 @@ them denser there, by moving a camera in or by averaging more frames, small part
 If you cannot, cropping what you have is enough to start with.
 
 More than one camera is better than one. A part that turns away from a single camera cannot be
-followed. The simulated rig is six cameras around the robot. Two or three real ones, placed so
+followed. The simulated rig looks from twenty sides at once, which nobody has. Two or three real ones, placed so
 that every part is seen by at least one in any pose, is the thing to try first. They have to be
 registered to each other: one frame, to a few millimetres.
 
