@@ -694,21 +694,23 @@ def _fit(eyes, cloud, tree, guess, reach):
     fresh = np.allclose(guess, np.eye(4))
     sound = lambda f: f is not None and not (fresh and f["far"] > reach)
     fit = _one(eyes, cloud, tree, stays, gone, guess, reach)
-    if sound(fit) or len(gone) < 60:
+    if len(gone) < 60 or (sound(fit) and not fit["part"]):
         return fit if sound(fit) else None, gone
     # A motor can move two parts at once, each its own way, and no one motion fits both. Start from
-    # a patch of what left, small enough to be all one part, and see how much goes with it.
-    fit, best = None, None
-    for patch in _patches(gone):
-        got = _one(eyes, cloud, tree, stays, patch, guess, reach)
-        if not sound(got):
-            continue
-        src = eyes.cloud[got["moved"]]
-        # the first time, the part with the most to it. After that, the one that was being followed
-        mark = len(src) if fresh else -float(np.median(np.linalg.norm(apply(got["T"], src) - apply(guess, src), axis=1)))
-        if best is None or mark > best:
-            fit, best = got, mark
-    return fit, gone
+    # patches of what left, each small enough to be all one part, and see how much goes with each.
+    found = [f for f in [fit] + [_one(eyes, cloud, tree, stays, patch, guess, reach) for patch in _patches(gone)] if sound(f)]
+    if not found:
+        return None, gone
+    count = lambda f: int(f["moved"].sum())
+    if fresh:
+        # Two fingers alike, moving apart: one of them turned right round lands on the other, and
+        # that fits as well as each going its own short way. The plainest story is the one to
+        # start from: the least turned, among those that take a fair share along, and then the most.
+        fair = [f for f in found if count(f) >= 0.5 * max(count(f) for f in found)]
+        return min(fair, key=lambda f: (round(screw(f["T"])[0] / 0.35), -count(f))), gone
+    # after that, the one that was being followed
+    off = lambda f: float(np.median(np.linalg.norm(apply(f["T"], eyes.cloud[f["moved"]]) - apply(guess, eyes.cloud[f["moved"]]), axis=1)))
+    return min(found, key=off), gone
 
 
 def _patches(gone, count=6) -> list:
@@ -736,7 +738,8 @@ def _one(eyes, cloud, tree, stays, start, guess, reach):
         return None
     lands = tree.query(apply(T, eyes.cloud))[0] < eyes.near
     moved = lands & ~stays
-    if moved.sum() < 0.7 * (~stays).sum():
+    part = bool(moved.sum() < 0.7 * (~stays).sum())
+    if part:
         # A good part of what left did not go this way. If that was another part moving, it pulled
         # on the fit to begin with: go on from only what does land until that pull is gone.
         for _ in range(6):
@@ -762,12 +765,13 @@ def _one(eyes, cloud, tree, stays, start, guess, reach):
     # only if the fitted turn is too small to tell apart from none across the part
     spread = float(np.percentile(np.linalg.norm(src - src.mean(0), axis=1), 95))
     slides = screw(T)[0] * spread < eyes.near and err(S) < 1.15 * err(T) + 0.02 * eyes.grain
-    return {"T": S if slides else T, "moved": moved, "slides": slides, "after": tree, "big": big, "far": far}
+    return {"T": S if slides else T, "moved": moved, "slides": slides, "after": tree, "big": big, "far": far, "part": part}
 
 
 def _grow(eyes: _Eyes, motor: int, sign: int):
     """Step further and further one way until the motion is easy to measure."""
-    found, hint, step, looks = None, np.zeros((0, 3)), 2.0, []
+    found, hint, step, looks, sure = None, np.zeros((0, 3)), 2.0, [], False
+    plain = lambda f: (-1 if f["slides"] else round(screw(f["T"])[0] / 0.35), -int(f["moved"].sum()) // 1.2)  # a slide before a turn, a small turn before a big one, then what takes clearly more along
     for _ in range(20):
         got = eyes.go({motor: sign * step})[motor]
         stuck = abs(got) < 0.9 * step
@@ -787,10 +791,19 @@ def _grow(eyes: _Eyes, motor: int, sign: int):
             guess[:3, 3] += axis * along * k
             reach = 3 * eyes.near
         fit, gone = _fit(eyes, cloud, tree, guess, reach)
+        follows = found is not None
+        if found and not sure:
+            # What is being followed has not been seen the same way twice yet, and a first reading
+            # taken from a part that had barely moved can be anything. Until two looks agree, each
+            # is also read as if it were the first, and the plainer reading of the two is kept.
+            anew, _ = _fit(eyes, cloud, tree, np.eye(4), 6 * eyes.near)
+            if anew and (fit is None or plain(anew) < plain(fit)):
+                fit, follows = anew, False
         hint = gone if len(gone) else hint
         if fit:
             fit["ticks"], fit["size"], fit["looks"] = got, _size(fit, eyes), looks[-2:]
-            agreed = fit["big"] and found is not None and _agree(found, fit)
+            agreed = follows and fit["big"] and _agree(found, fit)
+            sure = sure or agreed
             found = fit
             if fit["size"] >= 1 and agreed:
                 break
