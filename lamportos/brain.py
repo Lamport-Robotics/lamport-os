@@ -16,6 +16,7 @@ from .geometry import turn as spin
 from .model import _rotvec
 from .robot import Robot
 
+REACH, TURN = 0.1, 0.5  # the most one nudge may move a limb's end, in metres, and turn it, in radians
 _LIMB = {"type": "string", "description": "A limb's name, as describe() lists them."}
 _XYZ = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 
@@ -49,7 +50,7 @@ TOOLS = [
     ),
     dict(
         name="nudge",
-        description="A small straight move of a limb's end from where it is, a few centimetres at most. Nothing is looked at or planned: it stops where something stops it and says whether it got there.",
+        description="A small straight move of a limb's end from where it is, ten centimetres at most. Nothing is looked at or planned: it stops where something stops it and says whether it got there.",
         schema={
             "limb": _LIMB,
             "by": {**_XYZ, "description": "How far, in metres."},
@@ -154,6 +155,8 @@ def call(robot: Robot, name: str, args: dict | None = None) -> dict:
                 out["off_by"] = round(got.seen[-1], 5)
             return out
         if name == "nudge":
+            if np.linalg.norm(a["by"]) > REACH or np.linalg.norm(a.get("rot") or 0) > TURN:
+                return {"error": f"nudge is for small moves: {REACH} m and {TURN} rad at most. Use reach to go further"}
             return {"got_there": robot.nudge(limb, a["by"], rot=a.get("rot"))}
         if limb.hand is None:
             return {"error": f"{limb.name} has no hand. describe() lists the limbs that have one."}
@@ -201,6 +204,8 @@ class Steer:
         far = np.linalg.norm(by)
         if far > self.most:
             by = by * self.most / far
+        if np.linalg.norm(rot) > TURN:
+            rot = rot * TURN / np.linalg.norm(rot)
         ok = True
         if far > 1e-6 or np.linalg.norm(rot) > 1e-6:
             ok = self.robot.nudge(self.limb, by, rot=rot if np.linalg.norm(rot) > 1e-6 else None, hold=True)

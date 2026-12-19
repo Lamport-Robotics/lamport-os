@@ -88,6 +88,8 @@ def test_nonsense_from_a_brain_is_answered_in_words(robot):
         ("reach", {"limb": "hand0", "to": [0.2, 0, 0.2], "point_along": [0, 0, -1], "close_along": [0, 0, -1]}),
         ("reach", {"limb": "finger1", "to": [0.2, 0, 0.2], "point_along": [0, 0, -1]}),
         ("nudge", {"limb": "hand0", "by": [0, 0, 0.01], "rot": "a bit"}),
+        ("nudge", {"limb": "hand0", "by": [0, 0, -1.0]}),
+        ("nudge", {"limb": "hand0", "by": [0, 0, 0.01], "rot": [0, 0, 3.0]}),
         ("close", {"limb": "hand0", "shut": "tight"}),
         ("take", {"limb": "hand0"}),
         ("put", {"limb": "hand0", "at": [nan, nan, nan]}),
