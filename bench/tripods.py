@@ -1,13 +1,15 @@
 """A few depth cameras on stands, and nobody says where they stand.
 
-    python bench/tripods.py path/to/robot.xml [cameras] [pixels] [room]
+    python bench/tripods.py path/to/robot.xml [cameras] [pixels] [room] [reach]
 
 The simulated rig the other benches use looks from twenty sides and moves in
 for a close look. Here two or three cameras are put down once round the
 robot, each gives what it sees in a frame of its own, and that is all there
 is. The robot is moved, the cameras are placed from what its joints did
 (lamportos/cameras.py), and it is then learned through them. With `room`
-there is a floor under the robot and a wall behind it as well.
+there is a floor under the robot and a wall behind it as well. With `reach`
+its limbs are then sent to points they are shown, as in bench/reach.py, and
+what a look there can do is what these cameras see from where they stand.
 
 Where the simulator put the cameras is used for the score and nothing else.
 """
@@ -17,10 +19,12 @@ import time
 import numpy as np
 
 sys.path.insert(0, ".")
+from bench.reach import stage, trial
 from bench.score import score
 from lamportos import discover
 from lamportos.cameras import Joined, Rig
 from lamportos.geometry import apply, inverse
+from lamportos.model import Model
 from lamportos.sim import TRIPODS, SimBody
 
 
@@ -49,7 +53,17 @@ class Scored:
         return apply(self._T, self._rig.see(centre, radius))
 
 
-def run(path, cameras=3, pixels=640, room=False, say=print) -> dict:
+class Through:
+    """The simulated robot with the rig for eyes: everything but see() is the simulator's own."""
+
+    def __init__(self, body, eyes):
+        self._body, self.see = body, eyes.see
+
+    def __getattr__(self, name):
+        return getattr(self._body, name)
+
+
+def run(path, cameras=3, pixels=640, room=False, reach=0, say=print) -> dict:
     body = stood(path, cameras, pixels, room)
     eyes, looks, start = body.eyes(), [0], time.time()
     for eye in eyes:
@@ -70,9 +84,15 @@ def run(path, cameras=3, pixels=640, room=False, say=print) -> dict:
         out["up_deg"] = float(np.degrees(np.arccos(np.clip(to_sim[2, 2], -1, 1))))
     body.reset()
     began = time.time()
-    found = score(discover(Joined(body, Scored(rig, to_sim)), say=None), body.truth())
+    skeleton = discover(Joined(body, Scored(rig, to_sim)), say=None)
+    found = score(skeleton, body.truth())
     out.update({k: found[k] for k in ("motors", "seen", "kind", "parent", "extra", "axis_deg", "axis_deg_worst", "axis_mm", "axis_mm_worst", "looks")})
     out["learn_s"] = time.time() - began
+    if reach:
+        body.reset()
+        rows = trial(Through(body, Scored(rig, to_sim)), Model(skeleton), per_limb=reach, seed=0)
+        out["reaches"], out["limbs"] = len(rows), len({r["link"] for r in rows})
+        out["miss"] = [[float(np.median(v)), float(np.percentile(v, 95)), float(v.max())] for v in (stage(rows, k) * 1e3 for k in range(3))]
     return out
 
 
@@ -86,6 +106,9 @@ def told(r) -> str:
     ]
     if "up_deg" in r:
         lines.insert(1, f"up taken from the floor: {r['up_deg']:.2f} deg off")
+    if "miss" in r:
+        lines.append(f"{r['reaches']} reaches over {r['limbs']} limbs, mm median, 95th, worst")
+        lines += [f"  {name:10} {m:.2f}, {p:.2f}, {w:.2f}" for name, (m, p, w) in zip(("blind", "one look", "two looks"), r["miss"], strict=True)]
     return "\n".join(lines)
 
 
@@ -95,4 +118,4 @@ if __name__ == "__main__":
         sys.path.insert(0, "tests")
         from arm import ARM as path
     numbers = [int(a) for a in sys.argv[2:] if a.isdigit()]
-    print(told(run(path, *numbers[:2], room="room" in sys.argv)), flush=True)
+    print(told(run(path, *numbers[:2], room="room" in sys.argv, reach=10 if "reach" in sys.argv else 0)), flush=True)
