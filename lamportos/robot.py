@@ -36,6 +36,7 @@ class Robot:
         self.hands = hands(model)
         self.limbs, fingers = [], set()
         self.holding = {}  # the limbs whose hand shut on something, by name: where in the hand the thing sits, off the spot the fingers meet at
+        self.settled = {}  # and the ones among them that had to feel for the middle of it
         for h in self.hands:
             if h.palm >= 0:  # a hand on the end of something: the spot between its fingers is what gets moved about
                 self.limbs.append(Limb(f"hand{len(self.limbs)}", h.palm, h.centre, model.motors(h.palm), h))
@@ -225,16 +226,59 @@ class Robot:
         return reach(self.body, self.model, limb.link, limb.point, at, turn=turn, looks=1, skip=skip, poses=tops or None).arrived
 
     def close(self, limb, shut=1.0) -> dict:
-        """Shut a hand, or open it with 0. The fingers stop on whatever is between them."""
-        h, ticks = self.limb(limb).hand, self.body.read()
+        """Shut a hand, or open it with 0. The fingers stop on whatever is between them.
+
+        Fingers that go by one motor stop together, when the first of them
+        touches. The hand then feels for the middle of the thing: a little to
+        each side, to where it shuts furthest.
+        """
+        limb = self.limb(limb)
+        had, got = limb.name in self.holding, self._shut(limb, shut)
+        if shut > 0 and got < shut - 0.05:
+            if not had and len(limb.hand.joints) < len(limb.hand.fingers):
+                got = self._settle(limb, shut, got)
+            self.holding.setdefault(limb.name, np.zeros(3))
+        else:
+            self.holding.pop(limb.name, None)
+            self.settled.pop(limb.name, None)
+        return dict(shut=got, stopped_early=bool(got < shut - 0.05))
+
+    def _shut(self, limb: Limb, shut: float) -> float:
+        h, ticks = limb.hand, self.body.read()
         ticks[h.joints] = np.round(h.open + float(np.clip(shut, 0, 1)) * (h.shut - h.open))
         go(self.body, self.model, ticks, fine=0.02)
-        got = self.grip(limb)
-        if shut > 0 and got < shut - 0.05:
-            self.holding.setdefault(self.limb(limb).name, np.zeros(3))
-        else:
-            self.holding.pop(self.limb(limb).name, None)
-        return dict(shut=got, stopped_early=bool(got < shut - 0.05))
+        return self.grip(limb)
+
+    def _settle(self, limb: Limb, shut: float, best: float, step=0.002) -> float:
+        """Get both of two fingers that go together onto the thing between them.
+
+        The one that touched first holds the other off by twice what the hand
+        is out of the middle. Nothing says which side that is. So: open enough
+        for neither to drag, move the hand a step across, shut again. Shutting
+        further is the right way, and it goes on that way until it stops
+        getting better. A thing light enough to be pushed is in the middle
+        after the first shut, and then neither side is better and nothing moves.
+        """
+        h = limb.hand
+        ease, gain = 2 * (step + 0.002) / max(h.width, 1e-6), 0.5 * step / max(h.width, 1e-6)
+        for side in (1.0, -1.0):
+            went = False
+            for _ in range(6):
+                here, R = self.where(limb)
+                self._shut(limb, max(0.0, best - ease))
+                ok = self._to(limb, here + side * step * (R @ h.across), R)
+                now = self._shut(limb, shut)
+                if ok and now > best + gain:
+                    best, went = now, True
+                    continue
+                self._shut(limb, max(0.0, best - ease))  # no better there: back to where it was
+                self._to(limb, here, R)
+                best = max(best, self._shut(limb, shut))
+                break
+            if went:
+                self.settled[limb.name] = True
+                break
+        return best
 
     def take(self, limb, at, wide=0.0, up=(0, 0, 1), clear=0.08, deep=0.015) -> bool:
         """Close a hand on the thing whose top is at a place: over it, straight down, shut, back up.
@@ -267,6 +311,8 @@ class Robot:
         if held:  # where the thing sits in the hand, as the hand would say it: needed again to put it down in the right place
             here, R = self.where(limb)
             off = at - here
+            if self.settled.get(limb.name):  # it felt for the middle of the thing, and that is better than what was seen of it
+                off -= (off @ (R @ hand.across)) * (R @ hand.across)
             self.holding[limb.name] = R.T @ (off - (off @ up) * up)
         self._lower(limb, -clear, up)
         return held
