@@ -30,7 +30,10 @@ def connect(where: str) -> Body:
     if kind == "auto":
         from .plugged import connect as plugged
 
-        return plugged(rest or "cameras.npz", say=lambda line: print(line, file=sys.stderr))  # not on the line a model's app listens to
+        try:
+            return plugged(rest or "cameras.npz", say=lambda line: print(line, file=sys.stderr))  # not on the line a model's app listens to
+        except (ImportError, RuntimeError) as why:
+            raise SystemExit(str(why)) from None
     if kind == "sim":
         from .sim import CAMERAS, SimBody
 
@@ -82,7 +85,11 @@ def main(argv=None) -> int:
     if a.what == "find":
         from .plugged import find
 
-        buses, eyes = find()
+        try:
+            buses, eyes = find()
+        except ImportError as missing:
+            print(missing)
+            return 1
         for port, kind, baud, ids in buses:
             print(f"{len(ids)} {kind} servos on {port} at {baud} baud, numbered {ids}")
         for kind, name in eyes:

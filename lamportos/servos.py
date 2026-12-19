@@ -443,7 +443,7 @@ def _pyserial():
         import serial
         import serial.tools.list_ports
     except ImportError:
-        raise ImportError("Talking to servos over a serial port takes pyserial: pip install pyserial") from None
+        raise ImportError("talking to servos over a serial port takes pyserial: pip install pyserial") from None
     return serial
 
 
