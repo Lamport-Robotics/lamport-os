@@ -1,0 +1,506 @@
+"""Depth cameras that stand where they were put, made into the robot's eyes.
+
+A camera gives points in a frame of its own, and most of what it sees is the
+room. A body has to give points on the robot, in one frame that stays put.
+Nobody measures where the cameras stand. The robot moves a joint, every
+camera that can see it finds the line that joint turns about, and that line
+is the same line whoever looks at it. A few joints seen by two cameras say
+where the one stands from the other.
+"""
+import numpy as np
+from scipy.spatial import cKDTree
+
+from .discover import _Counted, _Eyes, _probe
+from .geometry import align, apply
+
+
+class Rig:
+    """Some cameras, each with a look() that gives (n, 3) metres in its own frame."""
+
+    def __init__(self, cameras):
+        self.cameras = list(cameras)
+        self.at = [np.eye(4) for _ in self.cameras]  # each camera's frame in the frame of the first one that is used
+        self.used = [True] * len(self.cameras)
+        self.ball = None  # where the robot is, centre and radius in that frame. What lies outside is the room
+        self.floor = None  # how thick a slice at z = 0 is the flat thing the robot stands on, once that has been found
+        self.joints = []  # what each camera made of each motor while it was being placed
+
+    def see(self, centre=None, radius=None) -> np.ndarray:
+        out = np.vstack([apply(T, cam.look()) for cam, T, use in zip(self.cameras, self.at, self.used, strict=True) if use])
+        for middle, far in ((self.ball or (None, None)), (centre, radius)):
+            if middle is not None:
+                out = out[np.linalg.norm(out - middle, axis=1) <= far]
+        if self.floor is not None:
+            out = out[out[:, 2] > self.floor]  # the table is not the robot and not a thing on it
+        return out
+
+    def save(self, path) -> None:
+        """Keep where the cameras were found to stand. While nobody moves one, the robot need not be moved for it again."""
+        np.savez(path, at=np.array(self.at), used=np.array(self.used), ball=np.r_[self.ball], floor=np.nan if self.floor is None else self.floor)
+
+    def load(self, path) -> None:
+        kept = np.load(path)
+        if len(kept["at"]) != len(self.cameras):
+            raise ValueError(f"{path} is for {len(kept['at'])} cameras and there are {len(self.cameras)} now. Remove it and they are placed afresh")
+        self.at, self.used = list(kept["at"]), [bool(u) for u in kept["used"]]
+        self.ball = (kept["ball"][:3], float(kept["ball"][3]))
+        self.floor = None if np.isnan(kept["floor"]) else float(kept["floor"])
+
+    def place(self, motors, say=None) -> None:
+        """Work out where the cameras stand from each other and where the robot is in what they see.
+
+        The robot is moved for it: every motor to both its ends, to see what
+        is robot and what is room, and then one motor after another the way
+        learning moves them, once for each camera, until every camera has
+        enough joints in common with one that is already placed.
+        """
+        say = say or (lambda *_: None)
+        self.at, self.ball, self.floor = [np.eye(4) for _ in self.cameras], None, None
+        whole = [cam.look() for cam in self.cameras]
+        balls = _stir(motors, [cam.look for cam in self.cameras])
+        self.used = [ball is not None for ball in balls]
+        for c, use in enumerate(self.used):
+            if not use:
+                say(f"camera {c}: nothing it sees moves with the robot. Left out")
+        if not any(self.used):
+            raise RuntimeError("no camera saw anything move when the motors were run. Are they pointed at the robot?")
+        views = [_Eyes(_Counted(_One(motors, cam.look, ball))) if use else None for cam, ball, use in zip(self.cameras, balls, self.used, strict=True)]
+        first = self.used.index(True)
+        found, placed = [{} for _ in self.cameras], {first: 0}
+        self.joints = found
+        for motor in range(motors.motors):
+            for c, eyes in enumerate(views):
+                if eyes is not None:
+                    j = _probe(eyes, motor)
+                    eyes.go({})
+                    if j.seen:
+                        found[c][motor] = j
+        placed, loose = self._settle(found, first)
+        for c, use in enumerate(self.used):
+            if use and c not in placed:
+                self.used[c] = False
+                say(f"camera {c}: too few joints in common with the others to say where it stands. Left out")
+        home = [eyes.cloud if use else None for eyes, use in zip(views, self.used, strict=True)]
+        grain = max(eyes.grain for eyes, use in zip(views, self.used, strict=True) if use)
+        centres = np.array([apply(self.at[c], balls[c][0][None])[0] for c in placed])
+        middle = centres.mean(0)
+        self.ball = (middle, max(np.linalg.norm(centres[k] - middle) + balls[c][1] for k, c in enumerate(placed)))
+        for c in placed:
+            if c != first:
+                say(f"camera {c}: stands {np.linalg.norm(self.at[c][:3, 3]):.2f} m from camera {first}, placed by {placed[c]} joints both saw")
+        say(f"the robot is within {self.ball[1]:.2f} m of a point {np.linalg.norm(middle):.2f} m in front of camera {first}")
+        self._level(np.vstack([apply(self.at[c], whole[c]) for c in placed]), grain, say)
+        self._touch_up(home, sorted(placed, key=lambda c: c != first), grain, loose, self.ball[1])
+
+    def _level(self, room, grain, say) -> None:
+        """Turn the frame so that z is up, with z = 0 on what the robot stands on.
+
+        Nothing says which way is up but the room. Round the robot, further
+        out than it ever reaches, the biggest flat thing close under it is
+        taken to be the table or the floor it stands on. With none in sight
+        the frame stays the first camera's, and up is not known.
+        """
+        middle, far = self.ball
+        out = np.linalg.norm(room - middle, axis=1)
+        ring = room[(out > far) & (out < 3 * far)]
+        found = _flat(ring, 2 * grain) if len(ring) > 500 else None
+        if found is None or abs(found[0] @ middle + found[1]) > far:
+            say("no table or floor seen under the robot: which way is up is not known. take and put need to be told")
+            return
+        n, d = found
+        if n @ middle + d < 0:
+            n, d = -n, -d  # up is the side the robot is on
+        x = np.array([1.0, 0.0, 0.0]) - n[0] * n  # the first camera's right, laid flat
+        x /= np.linalg.norm(x)
+        T = np.eye(4)
+        T[:3, :3] = np.array([x, np.cross(n, x), n])
+        T[:3, 3] = -T[:3, :3] @ (middle - (n @ middle + d) * n)  # the point under the middle of the robot is where everything is counted from
+        self.at = [T @ at for at in self.at]
+        self.ball = (apply(T, middle[None])[0], far)
+        self.floor = 3 * grain
+        say(f"up is away from the flat surface the robot stands on, which the first camera looks down on by {np.degrees(np.arcsin(min(1.0, abs(n[2])))):.0f} degrees")
+
+    def _settle(self, found, first):
+        """Place every camera that can be placed from one that already is.
+
+        Returns how many joints each was placed by, and the cameras whose
+        joints left them free to slide along one line.
+        """
+        placed, frames, loose = {first: 0}, {first: np.eye(4)}, set()
+        while True:
+            best = None
+            for c, joints in enumerate(found):
+                if c in placed or not self.used[c]:
+                    continue
+                for r in placed:
+                    got = _from_joints(found[r], joints)
+                    if got and (best is None or (not got[2], got[1]) > (not best[3], best[2])):
+                        best = (c, frames[r] @ got[0], got[1], got[2])
+            if best is None:
+                break
+            c, frames[c], placed[c], slides = best
+            if slides:
+                loose.add(c)
+        for c, T in frames.items():
+            self.at[c] = T
+        return placed, loose
+
+    def _touch_up(self, home, order, grain, loose, size) -> None:
+        """The joints say how a camera is turned better than where it is. What the cameras all see of the
+        robot standing still says where: each picture in turn is slid, not turned, onto what the rest see."""
+        def robot(c):  # what a camera saw of it, without the table: every camera sees a different patch of that
+            seen = apply(self.at[c], home[c])
+            return seen if self.floor is None else seen[seen[:, 2] > self.floor]
+
+        for again in range(2):
+            for c in order[1:]:
+                there = np.vstack([robot(o) for o in order if o != c])
+                mine, T = robot(c), np.eye(4)
+                far = again == 0 and c in loose
+                for reach in ([0.1 * size] if far else []) + [6 * grain, 3 * grain]:
+                    T, miss = align(mine, there, cKDTree(there), T, reach, only_shift=True)
+                if np.isfinite(miss) and np.linalg.norm(T[:3, 3]) < (0.2 * size if far else 12 * grain):
+                    self.at[c] = T @ self.at[c]  # a touch-up that wants to move it far has matched the wrong surfaces: leave it
+
+
+class Joined:
+    """A body out of two halves: something with motors, read() and command(), and something with see()."""
+
+    def __init__(self, motors, eyes):
+        self._motors, self.see = motors, eyes.see
+        self.read, self.command = motors.read, motors.command
+
+    @property
+    def motors(self) -> int:
+        return self._motors.motors
+
+
+class _One:
+    """The robot's motors with one camera to look through, and only the part of its picture the robot is in."""
+
+    def __init__(self, motors, look, ball):
+        self._motors, self._look, self._ball = motors, look, ball
+        self.read, self.command = motors.read, motors.command
+
+    @property
+    def motors(self) -> int:
+        return self._motors.motors
+
+    def see(self, centre=None, radius=None) -> np.ndarray:
+        out = self._look()
+        for middle, far in (self._ball, (centre, radius)):
+            if middle is not None:
+                out = out[np.linalg.norm(out - middle, axis=1) <= far]
+        return out
+
+
+def _stir(motors, looks) -> list:
+    """Where the robot is in each camera's picture: a ball round everything that goes when a motor does.
+
+    Every motor is run to one end and the other and brought back. A point
+    counts if the camera sees further along that line afterwards than
+    before: then something was there and left. The other way round counts
+    for the look after. Something that only got hidden, or came into view
+    behind what moved away, is the room.
+    """
+    home = np.asarray(motors.read(), float)
+    still = [look() for look in looks]
+    loose = [_scatter(a, look()) for a, look in zip(still, looks, strict=True)]
+    mine = [[] for _ in looks]
+    for motor in range(motors.motors):
+        for sign in (1, -1):
+            want = home.copy()
+            want[motor] += sign * 1e7
+            motors.command(want)
+            for c, look in enumerate(looks):
+                now = look()
+                mine[c] += [_left(still[c], now, loose[c]), _left(now, still[c], loose[c])]
+            motors.command(home)
+    balls = []
+    for pts in mine:
+        pts = np.vstack(pts)
+        if len(pts) < 200:
+            balls.append(None)
+            continue
+        lo, hi = np.percentile(pts, [0.5, 99.5], axis=0)
+        middle = (lo + hi) / 2
+        balls.append((middle, 1.5 * float(np.percentile(np.linalg.norm(pts - middle, axis=1), 99.5))))  # room for poses it was not in
+    return balls
+
+
+def _flat(points, thick, tries=300):
+    """The plane most of some points lie on, as a unit normal n and d with n.p + d = 0. None if under a third of them do."""
+    rng, best = np.random.default_rng(0), None
+    few = points[rng.choice(len(points), min(len(points), 5000), replace=False)]
+    for _ in range(tries):
+        a, b, c = few[rng.choice(len(few), 3, replace=False)]
+        n = np.cross(b - a, c - a)
+        if np.linalg.norm(n) < 1e-9:
+            continue
+        n /= np.linalg.norm(n)
+        on = np.abs(few @ n - a @ n) < thick
+        if best is None or on.sum() > best.sum():
+            best = on
+    if best is None or best.mean() < 1 / 3:
+        return None
+    middle = few[best].mean(0)
+    n = np.linalg.svd(few[best] - middle)[2][2]
+    return n, -float(n @ middle)
+
+
+def _scatter(a, b) -> float:
+    """How far apart two looks at the same still scene come out, as a share of the distance squared: a depth camera's error grows that way."""
+    if min(len(a), len(b)) < 50:
+        return np.inf
+    return float(np.percentile(cKDTree(b).query(a)[0] / (a * a).sum(1), 99))
+
+
+def _left(before, after, loose) -> np.ndarray:
+    """Points of one look that are gone in another with nothing come in front of them."""
+    if min(len(before), len(after)) < 50:
+        return np.zeros((0, 3))
+    far = np.linalg.norm(before, axis=1)
+    gone = cKDTree(after).query(before)[0] > 4 * loose * far**2
+    if not gone.any():
+        return before[gone]
+    # along the same line of sight, how far the other look sees
+    ray = after / np.linalg.norm(after, axis=1, keepdims=True)
+    tree = cKDTree(ray)
+    pitch = float(np.median(tree.query(ray[:: max(1, len(ray) // 2000)], k=2)[0][:, 1]))
+    apart, k = tree.query(before[gone] / far[gone, None], distance_upper_bound=3 * pitch)
+    behind = np.full(gone.sum(), np.inf)  # no answer along that line at all: nothing there now
+    behind[np.isfinite(apart)] = np.linalg.norm(after[k[np.isfinite(apart)]], axis=1)
+    return before[gone][behind > far[gone] + 4 * loose * far[gone] ** 2]
+
+
+def _from_joints(ours: dict, theirs: dict):
+    """Where another camera's frame is in ours, from the joints both measured. None if they do not say.
+
+    Each joint gives a direction that is the same for both, and a hinge
+    gives a line. A camera that saw little of a part can have its joint
+    well out, so no single joint is believed: every pair of joints that
+    point different ways says how the frames are turned, and the answer
+    most of the other joints agree with is kept. The lines of the hinges
+    that agreed then say where the frame is. Returns the frame, how many
+    joints agreed on it, and whether they left it free to slide one way.
+    """
+    both = [m for m in ours if m in theirs and ours[m].kind == theirs[m].kind and abs(abs(ours[m].per_tick / theirs[m].per_tick) - 1) < 0.15]
+    # the way a joint goes when its motor's ticks go up, whichever way round each camera wrote it down
+    a = np.array([ours[m].axis * np.sign(ours[m].per_tick) for m in both]).reshape(-1, 3)
+    b = np.array([theirs[m].axis * np.sign(theirs[m].per_tick) for m in both]).reshape(-1, 3)
+    best = None
+    for i in range(len(both)):
+        for k in range(i + 1, len(both)):
+            if abs(a[i] @ a[k]) > 0.94 or abs(b[i] @ b[k]) > 0.94:  # 20 degrees apart at least
+                continue
+            R = _turned(a[[i, k]], b[[i, k]])
+            off = np.degrees(np.arccos(np.clip((a * (b @ R.T)).sum(1), -1, 1)))
+            fits = off < 3
+            if fits.sum() >= 2 and (best is None or (fits.sum(), -off[fits].mean()) > (best[0].sum(), -best[1])):
+                best = fits, off[fits].mean()
+    if best is None:
+        return None  # every joint they share points the same way
+    fits = best[0]
+    R = _turned(a[fits], b[fits])
+    hinges = [k for k in np.flatnonzero(fits) if ours[both[k]].kind == "hinge"]
+    size = max(np.linalg.norm(ours[m].point) for m in both) + 1e-9
+    while hinges:
+        flat = [np.eye(3) - np.outer(a[k], a[k]) for k in hinges]
+        gaps = [P @ (ours[both[k]].point - R @ theirs[both[k]].point) for P, k in zip(flat, hinges, strict=True)]
+        t = np.linalg.lstsq(sum(flat), sum(gaps), rcond=1e-3)[0]
+        out = [np.linalg.norm(P @ t - g) for P, g in zip(flat, gaps, strict=True)]
+        if max(out) <= 0.02 * size or len(hinges) <= 2:
+            break
+        hinges.pop(int(np.argmax(out)))  # its line is out though its direction is not: place by the rest
+    if not hinges:
+        return None  # sliders alone do not say where anything is
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, t
+    return T, int(fits.sum()), bool(np.linalg.eigvalsh(sum(flat))[0] < 0.1)
+
+
+def _turned(a, b) -> np.ndarray:
+    """The rotation that takes directions b onto directions a as nearly as one rotation can."""
+    u, _, vt = np.linalg.svd(a.T @ b)
+    return u @ np.diag([1.0, 1.0, np.sign(np.linalg.det(u @ vt))]) @ vt
+
+
+# The cameras themselves. Each is a few lines around the maker's own library, which is only needed
+# for the camera that is plugged in. None of these has been run on a camera yet: see the README.
+
+
+def points(depth, fx, fy, cx, cy, nearest=0.05, farthest=8.0) -> np.ndarray:
+    """A depth picture in metres, as points in the camera's own frame: x to the right, y down, z ahead."""
+    depth = np.asarray(depth, float)
+    v, u = np.nonzero((depth > nearest) & (depth < farthest))
+    z = depth[v, u]
+    return np.c_[(u - cx) * z / fx, (v - cy) * z / fy, z]
+
+
+def steady(pictures) -> np.ndarray:
+    """One depth picture out of several taken while nothing moved: for every pixel the middle of what it read.
+
+    A pixel that read nothing in most of them reads nothing.
+    """
+    stack = np.asarray(pictures, float)
+    stack[stack <= 0] = np.nan
+    seen = np.isfinite(stack).sum(0)
+    middle = np.take_along_axis(np.sort(stack, 0), np.clip((seen - 1) // 2, 0, None)[None], 0)[0]  # nothing sorts last
+    return np.where(seen > len(stack) // 2, middle, 0.0)
+
+
+class RealSense:
+    """An Intel RealSense depth camera, through pyrealsense2."""
+
+    def __init__(self, serial=None, frames=8, size=(640, 480)):
+        import pyrealsense2 as rs
+
+        self._pipe, config, self.frames = rs.pipeline(), rs.config(), frames
+        if serial:
+            config.enable_device(serial)
+        config.enable_stream(rs.stream.depth, size[0], size[1], rs.format.z16, 30)
+        profile = self._pipe.start(config)
+        self._unit = profile.get_device().first_depth_sensor().get_depth_scale()
+        k = rs.video_stream_profile(profile.get_stream(rs.stream.depth)).get_intrinsics()
+        self._lens = (k.fx, k.fy, k.ppx, k.ppy)
+
+    @staticmethod
+    def found() -> list:
+        import pyrealsense2 as rs
+
+        return [d.get_info(rs.camera_info.serial_number) for d in rs.context().query_devices()]
+
+    def look(self) -> np.ndarray:
+        shots = [np.asanyarray(self._pipe.wait_for_frames().get_depth_frame().get_data()) for _ in range(self.frames)]
+        return points(steady(shots) * self._unit, *self._lens)
+
+    def close(self) -> None:
+        self._pipe.stop()
+
+
+class Oak:
+    """A Luxonis OAK stereo camera, through depthai 3. The depth picture is in millimetres."""
+
+    def __init__(self, device=None, frames=8):
+        import depthai as dai
+
+        self.frames = frames
+        info = next((i for i in dai.Device.getAllAvailableDevices() if i.deviceId == device), None) if device else None
+        self._device = dai.Device(info) if info else dai.Device()
+        self._pipe = dai.Pipeline(self._device)
+        left = self._pipe.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B)
+        right = self._pipe.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_C)
+        stereo = self._pipe.create(dai.node.StereoDepth)
+        left.requestFullResolutionOutput().link(stereo.left)
+        right.requestFullResolutionOutput().link(stereo.right)
+        stereo.setRectification(True)
+        stereo.setLeftRightCheck(True)
+        self._queue = stereo.depth.createOutputQueue()
+        self._pipe.start()
+        self._lens = None
+
+    @staticmethod
+    def found() -> list:
+        import depthai as dai
+
+        return [i.deviceId for i in dai.Device.getAllAvailableDevices()]
+
+    def look(self) -> np.ndarray:
+        import depthai as dai
+
+        shots = [self._queue.get().getFrame() for _ in range(self.frames)]
+        if self._lens is None:
+            # which of its two cameras the depth picture is laid over is left to the camera. The two lenses
+            # are all but the same, so with the other one's numbers the points come out a hair askew, the
+            # same way in every look
+            high, wide = shots[0].shape
+            k = np.array(self._device.readCalibration().getCameraIntrinsics(dai.CameraBoardSocket.CAM_C, wide, high))
+            self._lens = (k[0, 0], k[1, 1], k[0, 2], k[1, 2])
+        return points(steady(shots) * 1e-3, *self._lens)
+
+    def close(self) -> None:
+        self._pipe.stop()
+        self._device.close()
+
+
+class Record3D:
+    """An iPhone or iPad with a LiDAR, through the Record3D app set to stream over USB.
+
+    Its depth picture is small, 256 by 192, and is taken to be in metres.
+    """
+
+    def __init__(self, device=None, frames=8):
+        import threading
+
+        from record3d import Record3DStream
+
+        phones = [d for d in Record3DStream.get_connected_devices() if device in (None, d.udid)]
+        if not phones:
+            raise RuntimeError("no phone is streaming. Open Record3D on it, choose USB streaming, and press record")
+        self.frames, self._new, self._stream = frames, threading.Event(), Record3DStream()
+        self._stream.on_new_frame = self._new.set
+        self._stream.connect(phones[0])
+
+    @staticmethod
+    def found() -> list:
+        from record3d import Record3DStream
+
+        return [d.udid for d in Record3DStream.get_connected_devices()]
+
+    def look(self) -> np.ndarray:
+        shots = []
+        while len(shots) < self.frames + 1:
+            self._new.clear()
+            if not self._new.wait(5):
+                raise RuntimeError("the phone has stopped sending pictures")
+            shots.append(np.array(self._stream.get_depth_frame(), float))
+        depth, k = steady(shots[1:]), self._stream.get_intrinsic_mat()  # the first may be from before the robot stopped
+        small = depth.shape[1] / self._stream.get_rgb_frame().shape[1]  # the lens numbers are for the colour picture, which is bigger
+        return points(depth, k.fx * small, k.fy * small, k.tx * small, k.ty * small)
+
+    def close(self) -> None:
+        self._stream.disconnect()
+
+
+class Topic:
+    """A depth camera somebody else already drives: a ROS 2 topic of sensor_msgs/PointCloud2."""
+
+    def __init__(self, topic, frames=4, nearest=0.05, farthest=8.0):
+        import rclpy
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import PointCloud2
+
+        if not rclpy.ok():
+            rclpy.init()
+        self.frames, self._near, self._far, self._got = frames, nearest, farthest, []
+        self._node = rclpy.create_node("lamportos_eye_" + "".join(c if c.isalnum() else "_" for c in topic))
+        self._node.create_subscription(PointCloud2, topic, self._got.append, qos_profile_sensor_data)
+
+    def look(self) -> np.ndarray:
+        import rclpy
+        from sensor_msgs_py import point_cloud2
+
+        self._got.clear()  # what came in while the robot was still moving is no use
+        while len(self._got) < self.frames + 1:
+            rclpy.spin_once(self._node, timeout_sec=1.0)
+        out = []
+        for msg in self._got[1:]:  # the first may have been on its way already
+            p = point_cloud2.read_points(msg, field_names=["x", "y", "z"], skip_nans=True)
+            p = np.c_[p["x"], p["y"], p["z"]].astype(float)
+            far = np.linalg.norm(p, axis=1)
+            out.append(p[(far > self._near) & (far < self._far)])
+        return np.vstack(out)
+
+    def close(self) -> None:
+        self._node.destroy_node()
+
+
+def find() -> list:
+    """Every depth camera that is plugged in and that one of the libraries on this computer can open: (kind, name)."""
+    out = []
+    for kind in (RealSense, Oak, Record3D):
+        try:
+            out += [(kind, name) for name in kind.found()]
+        except ImportError:
+            pass  # that maker's library is not here, so neither is a camera it could open
+    return out
