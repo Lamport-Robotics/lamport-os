@@ -2,8 +2,8 @@
 
     python bench/carry.py robot.xml model.npz [tries]
 
-The bench sets the scene where this robot's hand can get to, which it works
-out from the learned model. After that the robot is on its own: it looks,
+The bench sets the scene where this robot's hand can get to from above, with
+3 cm to spare on every side, which it works out from the learned model. After that the robot is on its own: it looks,
 finds the can, takes it and puts it down, through nothing but the calls a
 language model gets from lamportos.brain.
 """
@@ -20,6 +20,7 @@ from lamportos.sim import SimBody  # noqa: E402
 
 SHELF = np.array([0.05, 0.05, 0.004])  # half sizes
 DOWN = np.array([0.0, 0.0, -1.0])
+ROUND = 0.03 * np.array([[1.0, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]])
 
 
 def scene(model: Model, hand, seed=0, most=4000, fits=None, within=None):
@@ -61,6 +62,9 @@ def scene(model: Model, hand, seed=0, most=4000, fits=None, within=None):
         if fits:
             tops = [t for t in tops if fits(_opened(t, hand))]
         if not tops:
+            continue
+        # and with room to spare: a hand with one jaw comes down beside the thing, not on it
+        if not all(planner._tops(limb, at + off + [0, 0, 0.09], at + off, (hand.along, DOWN)) for off in ROUND):
             continue
         spots.append((at, top, shelf))
         if len(spots) == 2:

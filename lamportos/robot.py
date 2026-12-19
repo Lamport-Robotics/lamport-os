@@ -13,10 +13,13 @@ from scipy.spatial import cKDTree
 
 from .body import Body
 from .discover import discover
+from .geometry import apply
 from .geometry import turn as spin
 from .hands import Hand, hands
 from .model import Model, _rotvec
 from .reach import go, reach
+
+ASIDE = 0.008  # a hand with one jaw comes down this far clear of the thing
 
 
 @dataclass
@@ -234,6 +237,7 @@ class Robot:
         """
         limb, at, up = self.limb(limb), np.asarray(at, float), _unit(up)
         hand = limb.hand
+        deep = float(np.clip(self._room(hand, wide) - 0.004, 0.004, deep))  # not so far down that the hand sits on it
         self.close(limb, 0)
         if not self._over(limb, at + clear * up, clear + deep, up):
             return False
@@ -242,7 +246,7 @@ class Robot:
             # Come down with it beside the thing, then move over until it touches.
             side = self.where(limb)[1] @ hand.across  # from the jaw that moves to the one that does not
             side = _unit(side - (side @ up) * up)
-            self._lower(limb, -(wide / 2 + 0.008), side)
+            self._lower(limb, -(wide / 2 + ASIDE), side)
             self._lower(limb, clear + deep, up)
             self._lower(limb, wide + 0.03, side, step=0.002)
         else:
@@ -254,6 +258,27 @@ class Robot:
             self.holding[limb.name] = R.T @ (off - (off @ up) * up)
         self._lower(limb, -clear, up)
         return held
+
+    def _room(self, hand: Hand, wide: float) -> float:
+        """How far a thing this wide goes in between the open jaws before the rest of the hand comes down on it."""
+        m = self.model
+        ticks = m.home.copy()
+        ticks[hand.joints] = hand.open
+        frames = m.frames(ticks)
+        pts = [apply(frames[k], m.cloud[m.link == k].astype(float)) for k in m.rides(hand.palm) if (m.link == k).any()]
+        if not pts:
+            return np.inf
+        # the thing ends up between two fingers. With one jaw the hand comes down beside the thing and
+        # moves over until the jaw that stays touches: it has to have room all that way
+        pts, room = np.vstack(pts), np.inf
+        for aside in (wide / 2, wide / 2 + ASIDE / 2, wide / 2 + ASIDE) if len(hand.fingers) == 1 else (0,):
+            off = pts - (hand.centre - hand.across * aside)
+            back = -(off @ hand.along)
+            beside = np.linalg.norm(off + np.outer(back, hand.along), axis=1)
+            over = back[(beside < max(wide / 2 - 0.002, 0.003)) & (back > 0)]
+            if len(over) >= 5:
+                room = min(room, float(np.percentile(over, 2)))
+        return room
 
     def put(self, limb, at, up=(0, 0, 1), clear=0.08) -> bool:
         """Set down what a hand holds: over the place, down until something stops it, open, back up."""
@@ -279,12 +304,18 @@ class Robot:
             # that swings the hand a hair down before up is stopped by what is under it. Start small,
             # and if one stop cannot be had, the next one up may be.
             stops = [s for s in (0.002, 0.005) if s < stops[0]] + stops
-        missed = 0
+        missed, got = 0, 0.0
         for far in stops:
             # each stop is counted from where it began, so being a little off at one is not carried into the next
             if self._to(limb, start - np.sign(by) * far * up, R):
-                missed = 0
-            elif by > 0 or (missed := missed + 1) >= 3:
+                missed, got = 0, far
+            elif by > 0:
+                # stopped by something: it is somewhere in this last step. Half of it, then half again
+                for share in (0.5, 0.25):
+                    if self._to(limb, start - (got + share * (far - got)) * up, R):
+                        got += share * (far - got)
+                break
+            elif (missed := missed + 1) >= 3:
                 break
 
     def move(self, joints) -> bool:
