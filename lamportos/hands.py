@@ -53,7 +53,8 @@ def hands(model: Model) -> list:
             if not (0 < len(fa) <= MOST and 0 < len(fb) <= MOST):
                 continue
             turned = _motors(model, fa + fb)  # one motor, if it moves both fingers
-            got = _meet(model, a, _patch(model, a), b, _patch(model, b), turned)
+            pa, pb = _patch(model, a), _patch(model, b)
+            got = _meet(model, a, pa, b, pb, turned) or _meet(model, a, *_closing(model, a, pa, b, pb, turned), turned)
             if got:
                 pairs.setdefault(chains[a][n - 1] if n else -1, []).append(((a, b), turned, got))
     out, fingers = [], set()
@@ -112,6 +113,26 @@ def _patch(model: Model, link: int) -> np.ndarray:
     mine = model.link == link
     firm = mine & model.firm
     return _some(model.cloud[firm if firm.sum() >= 20 else mine].astype(float))
+
+
+def _closing(model: Model, a: int, pa, b: int, pb, joints: list) -> tuple:
+    """The bits of two parts that come and go from each other as the joints move, with b's last.
+
+    Two fingers on one rail lie along each other for most of their length,
+    and that stretch is as near at one end of the travel as at the other.
+    Only the pads close. Looked at whole, such a pair never seems to open.
+    """
+    da, db = [], []
+    for j in joints:
+        for at in np.linspace(np.ceil(model.lo[j]), np.floor(model.hi[j]), 5):
+            ticks = model.home.copy()
+            ticks[j] += at
+            frames = model.frames(ticks)
+            A, B = apply(frames[a], pa), apply(frames[b], pb)
+            da.append(cKDTree(B).query(A)[0])
+            db.append(cKDTree(A).query(B)[0])
+    comes = lambda d: np.ptp(d, 0) >= 0.5 * np.percentile(np.ptp(d, 0), 95)
+    return pa[comes(da)], b, pb[comes(db)]
 
 
 def _meet(model: Model, a: int, pa, b: int, pb, joints: list):
