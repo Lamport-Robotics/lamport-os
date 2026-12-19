@@ -43,6 +43,8 @@ def connect(kept="cameras.npz", say=None, motors=None) -> Body:
         say(f"{len(ids)} {kind} servos on {port} at {baud} baud, numbered {ids}")
     for kind, name in eyes:
         say(f"a {kind.__name__} camera, {name}")
+    if getattr(motors, "felt", True) is False:
+        say("these motors only say where they were sent, not where they are. One that is stopped by something will not be noticed: keep every range safe")
     if motors is None:
         made = [getattr(servos, kind)(port, baud, ids) for port, kind, baud, ids in buses]
         motors = made[0] if len(made) == 1 else servos.Several(made)
