@@ -32,6 +32,8 @@ class Limb:
 
 class Robot:
     def __init__(self, body: Body, model: Model):
+        if model.eye is not None and hasattr(body, "knows"):
+            body.knows(model)
         self.body, self.model = model.wire(body), model
         self.hands = hands(model)
         self.limbs, fingers = [], set()
@@ -48,10 +50,15 @@ class Robot:
         for link, point in ends:  # fingers can be told where to go one by one as well
             if link in fingers:
                 self.limbs.append(Limb(f"finger{len(self.limbs)}", link, point, model.motors(link)))
+        if model.eye is not None:  # the camera it carries can be sent places like the end of any limb
+            link = int(model.eye["link"])
+            self.limbs.append(Limb("camera", link, np.array(model.eye["at"][:3, 3]), model.motors(link)))
 
     @classmethod
     def learn(cls, body: Body, say=None) -> "Robot":
         """Find out what this body is, from nothing."""
+        if hasattr(body, "learn"):  # its eyes ride on it, and that is learned another way: aboard.py
+            return cls(body, body.learn(say))
         return cls(body, Model(discover(body, say=say)))
 
     @classmethod
@@ -95,14 +102,23 @@ class Robot:
                     opens_to=_round(h.width), fingers=len(h.fingers) + (len(h.fingers) == 1),
                     closes_along=_round(R @ h.across), points_along=_round(R @ h.along),
                 )
+            if x.name == "camera":
+                one["looks_along"] = _round(R @ m.eye["at"][:3, 2])
             limbs.append(one)
         return dict(
             frame="metres, in the frame of the camera rig. Angles in radians. Joint values count from the pose it was switched on in.",
             joints=joints, limbs=limbs, unknown_motors=[int(j) for j in np.flatnonzero(~m.known)],
-            size=_round(float(np.ptp(m.cloud, 0).max())),
+            size=_round(self._size()),
             use="look lists what is around the robot. take picks a thing up with a hand, by the top that look reports for it, and put sets it down "
             "somewhere. reach and nudge move the end of a limb and leave its hand as it is. close shuts or opens a hand where it is.",
         )
+
+    def _size(self) -> float:
+        """How big it is across. A robot that only has a camera on itself has not seen itself, and then it is how far the camera gets about."""
+        if self.model.eye is None:
+            return float(np.ptp(self.model.cloud, 0).max())
+        low, high = self._span(self.limb("camera"))
+        return float((high - low).max())
 
     def _span(self, limb: Limb):
         """The box a limb's point stays in, give or take: two corners."""

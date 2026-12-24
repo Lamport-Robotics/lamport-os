@@ -307,6 +307,8 @@ def find(body: Body, model: Model, link: int, ticks):
     cameras see it, or None if the two cannot be matched.
     """
     body = model.wire(body)
+    if model.eye is not None and hasattr(body, "astray"):
+        return body.astray(link)  # the camera rides on the robot: it cannot look at the limb, but it can say where it is itself
     pick = np.flatnonzero(np.isin(model.link, model.rides(link)))
     if len(pick) < 30:
         return None

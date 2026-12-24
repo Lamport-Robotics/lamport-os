@@ -10,12 +10,18 @@ of the robot, and nobody measures where. The robot's own motion places them,
 once, and where they stand is kept in a file so that it need not be done
 again while they are left alone.
 
+One camera that turns out to ride on the robot is taken for its eyes in
+another way, see lamportos/aboard.py: then nothing has to stand anywhere.
+
 None of this has been run on a robot yet. It has been run with a simulated
 robot behind the same bytes and the same pictures (tests/test_plugged.py).
 """
 import os
 
+import numpy as np
+
 from . import cameras, servos
+from .aboard import Aboard, carried
 from .body import Body
 
 
@@ -58,8 +64,15 @@ def connect(kept="cameras.npz", say=None, motors=None) -> Body:
     if motors is None:
         made = [getattr(servos, kind)(port, baud, ids) for port, kind, baud, ids in buses]
         motors = made[0] if len(made) == 1 else servos.Several(made)
-    rig = cameras.Rig([kind(name) for kind, name in eyes])
-    if os.path.exists(kept):
+    made = [kind(name) for kind, name in eyes]
+    known = os.path.exists(kept)
+    if len(made) == 1 and (bool(np.load(kept).get("aboard", False)) if known else _rides(motors, made[0], say)):
+        if not known:
+            np.savez(kept, aboard=True)
+        say("the camera rides on the robot. The robot is learned from how the room goes by, so leave something standing around it")
+        return Aboard(motors, made[0].look)
+    rig = cameras.Rig(made)
+    if known:
         rig.load(kept)
         say(f"the cameras are taken to stand where {kept} says. If one has been moved, remove that file")
     else:
@@ -67,3 +80,8 @@ def connect(kept="cameras.npz", say=None, motors=None) -> Body:
         rig.place(motors, say)
         rig.save(kept)
     return cameras.Joined(motors, rig)
+
+
+def _rides(motors, camera, say) -> bool:
+    say("one camera: moving the motors one at a time to see whether it stands somewhere or rides on the robot")
+    return carried(motors, camera.look)

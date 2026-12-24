@@ -17,6 +17,8 @@ _KEPT = ("known", "hinge", "axis", "point", "per_tick", "lo", "hi", "parent", "h
 
 
 class Model:
+    eye = None  # for a robot learned through a camera it carries (aboard.py): the link it sits on, where, and the room it saw
+
     def __init__(self, skeleton):
         n = len(skeleton.joints)
         self.known = np.array([j.seen for j in skeleton.joints])
@@ -71,7 +73,8 @@ class Model:
 
     def save(self, path):
         cost = {"clock": json.dumps(self.clock)} if self.clock else {}
-        np.savez_compressed(path, **{k: getattr(self, k) for k in _KEPT}, **cost)
+        eye = {f"eye_{k}": v for k, v in (self.eye or {}).items()}
+        np.savez_compressed(path, **{k: getattr(self, k) for k in _KEPT}, **cost, **eye)
 
     @classmethod
     def load(cls, path):
@@ -80,6 +83,7 @@ class Model:
             setattr(self, k, data[k] if k in data else np.arange(len(data["home"])))  # only drive can be missing, from before a motor could move two parts
         self.grain = float(self.grain)
         self.clock = json.loads(str(data["clock"])) if "clock" in data else None
+        self.eye = {k[4:]: data[k] for k in data.files if k.startswith("eye_")} or None
         self._sort()
         return self
 
@@ -180,8 +184,8 @@ class Model:
             mine = self.link == j
             mine = np.flatnonzero(mine & self.firm if (mine & self.firm).sum() >= 20 else mine)
             pts = self.cloud[mine].astype(float)
-            if len(pts) < 20:
-                continue
+            if len(pts) < 20 or (self.eye and j == self.eye["link"] and not self.firm[mine].any()):
+                continue  # nothing of it was seen. Where only the camera sits there, that is a limb of its own, see robot.py
             around = everything.query_ball_point(pts, 3 * self.fine[mine])
             alone = np.array([len(a) >= 8 and (self.link[a] == j).all() for a in around])
             pts = pts[alone] if alone.any() else pts

@@ -13,6 +13,8 @@ Start with one limb, on a robot that cannot fall: an arm, with the body
 resting on something. On a real robot this has got as far as moving an
 arm's servos. No camera has looked at one yet. The first time, keep a hand
 on the power switch.
+
+If the robot carries the depth camera itself, see camera_on_the_arm.py.
 """
 from lamportos import bridged, plugged
 

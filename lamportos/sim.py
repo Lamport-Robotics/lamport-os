@@ -42,6 +42,8 @@ HANDHELD = dict(STEREO, frames=1, stuck=0.0, stays=False)
 # a little above the robot and looking down at it, and never moved. A closer look is the same
 # picture with less of it kept.
 TRIPODS = dict(STEREO, fixed=True)
+# A stereo camera made to be carried on a hand: the same, and it can read what the hand holds.
+CLOSE = dict(STEREO, nearest=0.07)
 CAMERAS = {"stereo": STEREO, "handheld": HANDHELD, "tripods": TRIPODS}
 
 
@@ -232,6 +234,10 @@ class SimBody:
     def eyes(self) -> list:
         """The cameras one at a time, for a rig nobody has measured: each gives what it sees in a frame of its own."""
         return [_Eye(self, i) for i in range(self._cameras)]
+
+    def aboard(self, part, at=(0, 0, 0), ahead=(0, 0, 1), down=(0, 1, 0), camera=None, size=(320, 240)) -> "_Aboard":
+        """One depth camera screwed to a part of the robot, by the part's name. at, ahead and down are in that part's own frame."""
+        return _Aboard(self, part, at, ahead, down, STEREO if camera is None else camera, size)
 
     # Holding things. There is no weight and no friction here, only this: a thing touched from two
     # opposite sides by two parts of the robot goes where they go, and when they let go it comes
@@ -605,3 +611,44 @@ class _Eye:
     def look(self) -> np.ndarray:
         seen = self._body._shot(self._i, self.truth[:3, 3], self._vec, 0, placed=False)
         return (seen - self.truth[:3, 3]) @ self.truth[:3, :3]
+
+
+class _Aboard:
+    """A depth camera that rides on a part of a simulated robot. Its frame is the usual one: x to the right, y down, z ahead."""
+
+    def __init__(self, body: SimBody, part, at, ahead, down, cam, size):
+        self._body, self._cam, self._part = body, cam, mujoco.mj_name2id(body._m, mujoco.mjtObj.mjOBJ_BODY, part)
+        if self._part < 0:
+            raise ValueError(f"no part is called {part}")
+        z = np.asarray(ahead, float) / np.linalg.norm(ahead)
+        y = np.asarray(down, float) - (np.asarray(down, float) @ z) * z
+        y /= np.linalg.norm(y)
+        self._seat = np.eye(4)  # where it sits on the part
+        self._seat[:3, :3], self._seat[:3, 3] = np.c_[np.cross(y, z), y, z], at
+        self._wide, high = size
+        f = 320 / np.tan(320 * cam["pitch"]) * self._wide / 640  # the same view whatever the size of the picture
+        u, v = np.meshgrid(np.arange(self._wide) - (self._wide - 1) / 2, np.arange(high) - (high - 1) / 2)
+        ray = np.stack([u / f, v / f, np.ones_like(u)], -1).reshape(-1, 3)
+        self._ray = ray / np.linalg.norm(ray, axis=1, keepdims=True)
+        self._rng = np.random.default_rng([body._seed, 77])
+        self.long = 1 + cam["scale"] * self._rng.standard_normal()  # scoring only: every depth it reads comes out this many times too long
+
+    @property
+    def truth(self) -> np.ndarray:
+        """Scoring only: from this camera's frame to the simulator's, as the robot stands now."""
+        return self._body._pose(self._part) @ self._seat
+
+    def look(self) -> np.ndarray:
+        body, cam, T, n = self._body, self._cam, self.truth, len(self._ray)
+        geom, dist = np.zeros(n, np.int32), np.zeros(n)
+        mujoco.mj_multiRay(body._m, body._d, T[:3, 3], (self._ray @ T[:3, :3].T).ravel(), body._groups, 1, -1, geom, dist, None, n, 1e3)
+        dist[dist < 0] = 1e3  # nothing there: further than it can read
+        # A pixel on the edge of something in front of something else reads somewhere between the two
+        grid = dist.reshape(-1, self._wide)
+        beside = np.roll(grid, 1, 1).ravel()
+        edge = np.abs(beside - dist) > 0.05 * dist
+        dist[edge] += self._rng.uniform(0, 1, edge.sum()) * (beside - dist)[edge]
+        hit = (dist > cam["nearest"]) & (dist < 6)
+        noise = cam["noise"] * np.sqrt(1 / cam["frames"] + cam["stuck"] ** 2)
+        far = dist[hit] + noise * dist[hit] ** 2 * self._rng.standard_normal(hit.sum())
+        return self._ray[hit] * (self.long * far)[:, None]

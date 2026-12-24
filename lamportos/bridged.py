@@ -36,6 +36,7 @@ This has moved one servo of one robot: a pan joint, 150 counts each way
 and back, landing within four counts of where it was sent. The pace, and
 how far behind counts as stopped, are still first guesses.
 """
+import base64
 import json
 import threading
 import time
@@ -45,6 +46,7 @@ import numpy as np
 SEND = ("/servo_controller", "servo_controller_msgs/ServosPosition")
 STATE = ("/controller_manager/servo_states", "servo_controller_msgs/ServoStateList")
 ASK = ("/ros_robot_controller/bus_servo/get_state", "ros_robot_controller_msgs/srv/GetBusServoState")
+DEPTH = "/depth_cam/depth/image_raw"  # where such robots usually put their depth picture
 PACE = 240  # ticks a second: about a radian, for a servo that counts a thousand over 240 degrees
 BEAT = 0.1  # seconds from one small move to the next
 BEHIND = 40  # ticks: a servo this far from where it was sent and not moving, twice running, has been stopped by something
@@ -245,6 +247,68 @@ class Servos:
                     self._news.notify_all()
 
 
+class Eye:
+    """A depth camera behind the same rosbridge: a topic of sensor_msgs/Image, and the CameraInfo that goes with it.
+
+    look() gives points in the camera's own frame, as every camera in
+    cameras.py does. Pictures are only asked for while it looks. At ten a
+    second they would fill a wireless link, and one that comes in on a link
+    that is kept waiting may be from before the robot stopped.
+    """
+
+    def __init__(self, link, topic=DEPTH, info=None, frames=5, wait=5.0):
+        self._ours = isinstance(link, str)
+        self._link, self._topic, self.frames, self._wait = _open(link) if self._ours else link, topic, frames, wait
+        k = self._hear(info or topic.rsplit("/", 1)[0] + "/camera_info", "sensor_msgs/CameraInfo", 1)[0]
+        k = k.get("k") or k.get("K")  # ROS 2 writes it small, ROS 1 did not
+        self._lens = (k[0], k[4], k[2], k[5])
+        if not k[0] > 0:
+            raise OSError("the camera does not say what its lens is: the numbers in its camera_info are zero")
+
+    def look(self) -> np.ndarray:
+        from .cameras import points, steady
+
+        got = self._hear(self._topic, "sensor_msgs/Image", self.frames + 1)
+        return points(steady([_picture(msg) for msg in got[1:]]), *self._lens)  # the first may have been on its way already
+
+    def close(self) -> None:
+        if self._ours:
+            self._link.close()
+
+    def _hear(self, topic, kind, count) -> list:
+        """So many messages of a topic, all sent after this was asked."""
+        try:
+            while True:
+                self._link.recv(timeout=0)  # what was still on its way when the last look was over
+        except TimeoutError:
+            pass
+        self._link.send(json.dumps({"op": "subscribe", "topic": topic, "type": kind, "queue_length": 1}))
+        out, until = [], time.monotonic() + self._wait
+        try:
+            while len(out) < count:
+                try:
+                    heard = json.loads(self._link.recv(timeout=max(0.0, until - time.monotonic())))
+                except TimeoutError:
+                    raise OSError(f"{len(out)} of {count} messages came on {topic} in {self._wait:.0f} s. Is the camera running, and is that its topic?") from None
+                if heard.get("op") == "publish" and heard.get("topic") == topic:
+                    out.append(heard["msg"])
+        finally:
+            self._link.send(json.dumps({"op": "unsubscribe", "topic": topic}))
+        return out
+
+
+def _picture(msg) -> np.ndarray:
+    """A depth picture as ROS sends it, in metres. Nothing read is zero."""
+    kinds = {"16UC1": ("u2", 1e-3), "mono16": ("u2", 1e-3), "32FC1": ("f4", 1.0)}  # whole millimetres, or metres
+    if msg["encoding"] not in kinds:
+        raise OSError(f"the picture on that topic is {msg['encoding']}, and a depth picture is 16UC1 or 32FC1. Is it the colour one?")
+    kind, unit = kinds[msg["encoding"]]
+    raw = np.frombuffer(base64.b64decode(msg["data"]), np.uint8).reshape(msg["height"], msg["step"])
+    size = int(kind[1])
+    out = raw[:, : msg["width"] * size].copy().view((">" if msg.get("is_bigendian") else "<") + kind)
+    return np.nan_to_num(out.astype(float) * unit, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def find(port=9090, wait=0.3, hosts=None) -> list:
     """Robots on this network whose servos sit behind such a controller: (address, servos that answer, whether they are felt).
 
@@ -299,4 +363,4 @@ def _open(url):
         from websockets.sync.client import connect
     except ImportError:
         raise ImportError("talking to rosbridge takes websockets: pip install websockets") from None
-    return connect(url, open_timeout=5).__enter__()  # kept open until close(), not for the length of a with
+    return connect(url, open_timeout=5, max_size=None).__enter__()  # kept open until close(), not for the length of a with
