@@ -81,12 +81,50 @@ that cannot fall, and give `limits={id: (lowest, highest)}` for any servo whose 
 know. A range has to hold where the servo is now. If it does not, the driver says so and does
 not open: the first move would have dragged the servo into it.
 
+### A depth camera on the robot itself
+
+If the robot carries its depth camera, on its hand or for a head, no camera has to stand anywhere.
+`lamportos.aboard.Aboard` takes the motors and that one camera:
+
+```python
+from lamportos import bridged
+from lamportos.aboard import Aboard
+
+def connect():
+    motors = bridged.Servos("ws://192.168.1.50:9090", ids=[19, 20, 21, 22])
+    eye = bridged.Eye("ws://192.168.1.50:9090", "/depth_cam/depth/image_raw")
+    return Aboard(motors, eye.look)
+```
+
+`bridged.Eye` is a depth picture on a ROS 2 topic, through the same rosbridge as the servos. Any
+camera in `lamportos.cameras` has a `look` that will do as well. With one camera plugged in,
+`learn auto` finds out by itself whether it stands somewhere or rides on the robot.
+
+When a motor moves the camera, the whole room goes the other way, and that is what is measured. So:
+
+- Give it a room. Things a metre or two off, facing different ways. A bare wall or an empty floor
+  looks the same from anywhere along it. If the camera starts out looking at one, the robot looks
+  about for a better pose, and says so if there is none.
+- Nothing in the room should move while it learns. That includes you.
+- Every motor still goes to both its ends, with the camera on the end of it. Clear what it can reach.
+- What it learns is the joints between the base and the camera. Where the camera is becomes a limb
+  called `camera`, which can be sent places like any other. Motors that do not move the camera, legs
+  or fingers, are named and left out. There is no hand to `take` anything with.
+- The arm itself is hardly ever in the picture, so its shape is not known. It goes around what it has
+  seen in the room with the camera, and an elbow can still hit something.
+- If the joints it made out do not put the camera where the room says it is, nothing is kept.
+
+The room is kept in `robot.npz`. If the robot has been put somewhere else the joints still hold, but
+the room does not: learn it again.
+
 ### What has been checked
 
 The bytes on the wire against the examples in both makers' manuals
 and against stand-in servos (`tests/test_servos.py`). The messages to a controller against a
 stand-in for rosbridge (`tests/test_bridged.py`). The placing of cameras on simulated robots
-against where the simulator put them (`bench/tripods.py`, numbers in the README). The whole way
+against where the simulator put them (`bench/tripods.py`, numbers in the README). The camera on
+the robot on simulated arms (`bench/aboard.py`), and the depth pictures through rosbridge against a
+stand-in (`tests/test_aboard.py`). The whole way
 from `find` to a learned robot with a simulated arm behind the stand-ins (`tests/test_plugged.py`).
 
 On one real robot: finding it on the network, reading its servos, and moving three joints of
@@ -97,7 +135,7 @@ time, keep a hand on the power switch.
 
 What it does not do:
 
-- A camera on the robot itself. The cameras have to stand still.
+- Cameras on stands and one on the robot at the same time.
 - Servos that are not in a position mode, other makes, or other controllers. Write the four calls
   below for those.
 - Close-ups. A camera on a stand cannot move in. A finger is as many pixels as it is from there,

@@ -92,6 +92,10 @@ reaches them through rosbridge, with nothing of ROS on your computer.
 tries every address of your own network once on the port rosbridge listens on, and moves nothing.
 This is the one path that has met a real robot.
 
+If the robot carries its depth camera, that one camera is enough and nothing has to stand around
+it: `lamportos.aboard.Aboard`, and `examples/camera_on_the_arm.py` for a robot behind ROS 2.
+[What that was worth](#a-camera-the-robot-carries) in simulation is below. It has not run on a real robot.
+
 Anything else is one class with four things in it. It does not inherit from anything.
 
 ```python
@@ -271,6 +275,7 @@ Where it falls short, and it says so itself in every case but the wrong joints:
 
 - **A round wrist.** UR5e, UR10e, KUKA iiwa, Flexiv Rizon and Robotis OMY end in a bare flange that
   turns about its own length. The motor turns, nothing is seen to move, and it is listed as not seen.
+  A camera the robot carries [does see it](#a-camera-the-robot-carries).
   Wheels and casters are the same: 18 of the parts missing on the five robots that drive.
 - **One motor, a chain of parts.** The linkage grippers on TidyBot and Talos, two fingers on RBY1,
   the telescoping arm on Stretch, Cassie's two plantar rods. These parts are missing.
@@ -619,10 +624,54 @@ first camera: where it really stands, and how long it really reads its depths.
 - A humanoid is past what three of these cameras show from 1.9 m. 24 of the G1's 29 joints are
   found, where the camera that moves in finds all 29. The 24 are right. Its hands and feet land
   5 mm from the point in the median and 48 mm at worst.
-- A camera that rides on the robot's own arm is not placed by any of this.
+- A camera that rides on the robot's own arm is not placed by any of this. That is the
+  [next section](#a-camera-the-robot-carries).
 
 Seed 0 throughout, at commit `34c9969`, the one-camera rows at `968c9f6`. One run a row. The
 reaches are 20 for the test arm, 10 for the SO-101 and the Panda, and 40 for the G1.
+
+### A camera the robot carries
+
+Many robots already have a depth camera, on the hand or for a head. `lamportos/aboard.py` learns
+through that one alone, and nothing has to stand around the robot. When a motor moves the camera the
+whole room goes the other way, and how the room went is how the joint turned.
+
+One stereo camera as above, 320 pixels across, screwed beside the flange or where the maker's
+model has one. The robot stands in a room with walls and with boxes and cans about, out of its
+reach. Nothing says where on the robot the camera sits. Then the camera is sent to 20 points.
+
+| robot | joints between base and camera, found and right | axis off, median (worst) | hinge line off | robot time | camera from the point, median (95th, worst) |
+|---|---|---|---|---|---|
+| SO-101 | 5 of 5 | 0.02° (0.02°) | 0.14 mm (0.21) | 4 min | 0.25 mm (0.58, 0.73) |
+| Unitree Z1 | 6 of 6 | 0.02° (0.04°) | 0.10 mm (0.17) | 5 min | 0.87 mm (1.28, 1.31) |
+| ARX L5 | 6 of 6 | 0.01° (0.02°) | 0.24 mm (0.34) | 6 min | 1.03 mm (1.54, 1.59) |
+| UFactory Lite 6 | 6 of 6 | 0.01° (0.02°) | 0.06 mm (0.13) | 11 min | 0.84 mm (0.99, 1.00) |
+| UR5e | 6 of 6 | 0.03° (0.03°) | 0.26 mm (0.43) | 12 min | 0.90 mm (1.57, 1.72) |
+| UR10e | 6 of 6 | 0.02° (0.05°) | 0.19 mm (0.51) | 12 min | 1.68 mm (2.14, 2.28) |
+| Franka Panda | 7 of 7 | 0.01° (0.01°) | 0.07 mm (0.14) | 10 min | 1.02 mm (1.40, 1.40) |
+| UFactory xArm 7, no hand | 7 of 7 | 0.01° (0.02°) | 0.11 mm (0.28) | 13 min | 1.37 mm (1.83, 1.96) |
+| Kinova Gen3 | 7 of 7 | 0.02° (0.03°) | 0.36 mm (0.67) | 10 min | 1.35 mm (1.60, 1.72) |
+| Flexiv Rizon 4 | 7 of 7 | 0.01° (0.02°) | 0.23 mm (0.42) | 10 min | 1.39 mm (1.84, 2.06) |
+| KUKA iiwa 14 | 7 of 7 | 0.01° (0.01°) | 0.07 mm (0.19) | 9 min | 1.43 mm (1.69, 1.97) |
+| Pincer1, the four joints under its head | 4 of 4 | 0.00° (0.02°) | 0.37 mm (0.52) | 4 min | 0.49 mm (0.91, 0.92) |
+
+- The round wrists that no camera beside the robot saw turn, on the UR5e, the UR10e, the KUKA and
+  the Flexiv, are found like any other joint: they turn the picture.
+- Pincer1 was also tried with servos as rough as its real ones were seen to be: deaf to a step under
+  5 counts, stopping up to 4 short, a count off when read, and a camera twice as noisy. All four
+  joints are still right, the worst axis 0.4° off, and the camera lands 5 mm from the point in the
+  median and 15 mm at worst. The floor was not made out in that run, so it did not know which way
+  is up, and said so.
+- A look at the end of a reach helps only where the camera then sees something with a shape. It is
+  not believed where it sees bare floor, or when it differs from the joints by less than it is off
+  itself. In the table no look changed anything. With the rough servos two of the 20 were
+  believed, and one of those put right a reach that was 15.7 mm out, to 1.8.
+- Fingers are left out. They are seen from one side and run out of the picture, and on the ARX L5
+  two that slide were taken for one that turns. Without them there is nothing to `take` with.
+- The arm does not see itself, so its shape is not in the model and it cannot plan its elbow round
+  a thing. The room has to hold still, and a room with nothing in it does not work.
+
+One run a row, `python bench/aboard.py`, at commit `5dc76ad`. The Pincer1 model is our own and is not in Menagerie.
 
 ## On a real robot
 
@@ -679,8 +728,9 @@ What it gets wrong in simulation:
   enough to use, and the Panda's second finger is 14 mm out for a reason not yet found.
 - **With cameras that stand still** there is no close look. A big arm seen from 1.6 m reaches
   3 to 4 mm out and its second finger is not found. A humanoid seen from 1.9 m comes out with 24
-  of its 29 joints. Picking something up has not been tried, and a camera on the robot's own arm
-  is not handled.
+  of its 29 joints. Picking something up has not been tried.
+- **With a camera the robot carries** only the joints that move the camera are learned: no fingers,
+  no legs, and not the shape of the arm.
 - **A camera carried by hand,** with nothing to line its pictures up, is not in these tables.
 
 What the simulation leaves out, and a real robot will not:
@@ -827,6 +877,16 @@ less the further it lies from where the others put the frame. Up is away from th
 What the cameras see of the robot standing still is not used for this. A thin arm seen from the
 front and from behind is two surfaces a few centimetres apart, and laying one picture over the
 other pulled cameras as much as 20 mm out when it was tried.
+
+A camera that rides on the robot is told apart by its picture: a motor that carries it changes all
+of it (`lamportos/aboard.py`). Each look is laid on the room as it is known so far, and where it
+fits is where the camera was. Most of a picture is often one floor, which lies on itself wherever it
+is slid to, so the points are taken evenly over the ways the surfaces face, and a look that could
+still be slid some way is not used. What shows in the same place in every picture is the robot's own
+hand and is left out. Which joint rides on which comes from moving two at once, since the camera ends up
+somewhere else if a carries b than if b carries a. Then all looks and all joints are fitted together,
+and the robot is sent to poses it has not been in to see whether the camera is where the joints say.
+If it is not, nothing is kept. The room is kept in the file with the joints.
 
 A servo bus is spoken to byte by byte (`lamportos/servos.py`), with no maker's library in
 between: find who is there, read where they are, send them all somewhere in one packet, wait
