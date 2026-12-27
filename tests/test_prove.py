@@ -109,3 +109,35 @@ def test_a_slider_on_a_slider_is_hung_where_its_part_was_seen():
     seen, said = joints(), []
     _seat(seen, {0: part}, [view(200, 300, 0), view(-100, 600, 0)], {0, 1, 2}, said.append)  # the carriage never moved: nothing to tell them by
     assert seen[0].parent == 1 and not said
+
+
+def test_a_joint_a_little_to_one_side_of_where_the_chain_put_it_is_not_blamed():
+    """Far down a chain the line a part turns about is off by what the joints above were off by. The motion is still its own."""
+    from lamportos.prove import _aside
+
+    rng = np.random.default_rng(0)
+    pts = rng.uniform([-0.02, -0.01, 0], [0.02, 0.01, 0.06], (400, 3))
+    up, near = np.array([0.0, 0, 1]), 0.003
+    said = turn(up, np.zeros(3), 0.4)
+    assert _aside(said, turn(up, np.array([0.006, 0.004, 0]), 0.4), pts, near, travel=0.3)  # the pose carried it 30 cm: 7 mm off is the chain's doing
+    assert not _aside(said, turn(up, np.array([0.006, 0.004, 0]), 0.4), pts, near, travel=0.0)  # nothing carried it anywhere
+    assert not _aside(said, turn(up, np.array([0.06, 0.04, 0]), 0.4), pts, near, travel=0.3)  # that far off is another joint
+    assert not _aside(said, turn(up, np.array([0.006, 0.004, 0]), 0.55), pts, near, travel=0.3)  # it turned further than was said
+    assert not _aside(said, turn(np.array([0.0, 0.1, 1]) / np.linalg.norm([0.0, 0.1, 1]), np.array([0.006, 0.004, 0]), 0.4), pts, near, travel=0.3)  # about a line that leans
+
+
+def test_one_pass_stands_for_a_part_that_rides_on_another_part_of_its_motor(monkeypatch):
+    """Its mate is left out of the looks by where the skeleton has it, and what shows through of it goes its own way."""
+    import lamportos.prove as proving
+    from lamportos.discover import Joint
+
+    def joint(motor, on=None):
+        return Joint(motor, seen=True, kind="hinge", axis=np.array([0.0, 0, 1]), point=np.zeros(3), per_tick=1e-3, step=300.0, on=on)
+
+    knuckle = joint(0)
+    tip, other = joint(2, on=knuckle), joint(1)
+    tip.drive, tip.parent = 0, 0
+    marks = {0: [True, True], 1: [False, False, True], 2: [False, False, True]}
+    monkeypatch.setattr(proving, "_check", lambda joints, j, test: test)
+    state = proving._settle([knuckle, other, tip], marks, {0: [], 1: [], 2: []}, {})
+    assert state == {0: "holds", 1: "fails", 2: "holds"}

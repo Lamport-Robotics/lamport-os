@@ -12,8 +12,8 @@ still from then on.
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .discover import Joint, Skeleton, _down, _Eyes, _frames, _keep, _mates, _probe, _refine, _verdict
-from .geometry import align, apply, inverse, screw
+from .discover import Joint, Skeleton, _down, _drive, _Eyes, _frames, _keep, _mates, _probe, _refine, _unseen, _up, _verdict
+from .geometry import align, apply, inverse, screw, turn
 
 ROUNDS = 4
 
@@ -43,7 +43,7 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
             test = _step(wide, joints, j, pose, part[j.motor], whole)
             if test:
                 tests[j.motor].append(test)
-                if _check(joints, j, test) is not False:
+                if _check(joints, j, test) is not False or j.on is not None:
                     state = _settle(joints, tests, fresh, part)
                     continue
                 again = _read(j, test)  # the same step, read as a measurement of its own
@@ -52,6 +52,8 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
                     state = _mend(joints, tests, fresh, part, say)
                     if state[j.motor] == "holds":
                         continue
+            if j.on is not None:
+                continue  # what it rides on was settled when it was found, and what it does there is all it is: there is nothing to hang elsewhere
             # it went somewhere else, or could not be tried here at all: measure it from scratch in this pose
             if there is None:
                 eyes.go(hold)
@@ -80,6 +82,13 @@ def prove(eyes: _Eyes, joints: list, say) -> None:
                 if other.parent == j.motor:
                     other.parent = j.parent
             say(f"motor {j.motor}: left out, it did not hold in other poses")
+            for other in _down(joints):
+                if any(q is j for q in _up(other)):  # what was written as riding on it has nothing to ride on
+                    other.seen, other.proved, other.why = False, False, "the part that carries it did not hold in other poses"
+                    for q in joints:
+                        if q.parent == other.motor:
+                            q.parent = j.parent
+                    say(f"motor {other.motor}: left out with it")
 
 
 def _chain(joints: list, motor) -> list:
@@ -140,17 +149,18 @@ def _pose(eyes: _Eyes, joints: list, rng, turn=0) -> np.ndarray:
 
 def _step(wide: _Eyes, joints: list, j, pose, pts, whole):
     """Step one motor in this pose and keep what the cameras saw leave its place."""
-    frames = _frames(joints, pose)
-    F, hold = frames.get(j.parent, np.eye(4)), dict(enumerate(pose))
+    frames, hold = _frames(joints, pose), dict(enumerate(pose))
     link = Skeleton(joints, None, 0.0).links(pts)
     mine = {j.motor} | {q.motor for q in joints if q.seen and j.motor in _chain(joints, q.motor)}
+    was = [pts[link == k] for k in np.unique(link) if int(k) in mine]
     now = [apply(frames[int(k)], pts[link == k]) for k in np.unique(link) if int(k) in mine]
     if not now:
         return None
     now, size, at = np.vstack(now), abs(_dose(j)), pose[j.motor]
+    travel = float(np.percentile(np.linalg.norm(now - np.vstack(was), axis=1), 90))  # how far this pose has carried the part
     first = -np.sign(at) or 1.0  # back towards the start pose first: that way was free a moment ago
     for sign in (first, -first):
-        spots = np.vstack([now, apply(F @ j.motion(sign * size) @ inverse(F), now)])
+        spots = np.vstack([now, apply(_swing(joints, j, pose, sign * size), now)])
         centre = (spots.min(0) + spots.max(0)) / 2
         radius = max(1.3 * np.linalg.norm(spots - centre, axis=1).max(), 8 * wide.grain)
         view = wide if radius > 0.6 * whole else _Eyes(wide.body, (centre, radius), wide.top)
@@ -162,11 +172,26 @@ def _step(wide: _Eyes, joints: list, j, pose, pts, whole):
         if abs(got) < 0.3 * size or len(after) < 50:
             continue
         tree = cKDTree(after)
-        gone = view.cloud[tree.query(view.cloud)[0] > view.near]
+        before = view.cloud
+        if view is wide and view.body.hide:
+            before = _unseen(view.body, before, view.near)  # that look was taken before anything was left out: leave the same parts out of it
+        gone = before[tree.query(before)[0] > view.near]
         if len(gone) < 20 + 3 * view.floor:
             continue
-        return dict(pose=pose, got=got, gone=gone[:: max(1, len(gone) // 2000)], after=tree, near=view.near, floor=view.floor, wide=view is wide)
+        return dict(pose=pose, got=got, gone=gone[:: max(1, len(gone) // 2000)], after=tree, near=view.near, floor=view.floor, wide=view is wide, travel=travel)
     return None
+
+
+def _swing(joints: list, j, pose, ticks) -> np.ndarray:
+    """How a joint's part moves, with the robot in this pose, when its motor goes so many ticks further.
+
+    For most joints that is the joint's own turn, carried to where the pose
+    has put it. A part that rides on another part of its motor goes with that
+    one as well.
+    """
+    then = np.array(pose, float)
+    then[[q.motor for q in joints if _drive(q) == _drive(j)]] += ticks
+    return _frames(joints, then)[j.motor] @ inverse(_frames(joints, pose)[j.motor])
 
 
 def _check(joints: list, j, test):
@@ -178,9 +203,10 @@ def _check(joints: list, j, test):
     show up where the skeleton said is fitted once more, freely, and has to
     want to stay there. And if hardly anything shows up there, that only
     counts against the skeleton when the parts are found somewhere else.
+    Where they did what the joint says, only a little to one side of where
+    the chain above has put it in this pose, that tells nothing either way.
     """
-    F = _frames(joints, test["pose"]).get(j.parent, np.eye(4))
-    said = F @ j.motion(test["got"]) @ inverse(F)
+    said = _swing(joints, j, test["pose"], test["got"])
     gone, tree, near = test["gone"], test["after"], test["near"]
     test.pop("fit", None)
     lands = tree.query(apply(said, gone))[0] < near
@@ -194,7 +220,7 @@ def _check(joints: list, j, test):
             found = tree.query(apply(T, gone))[0] < near
             if found.mean() >= 0.7 and _apart(said, T, gone[found], near, tight=True) >= 1:
                 test["fit"], test["fits"] = T, gone[found]
-                return False
+                return None if _aside(said, T, gone[found], near, test.get("travel", 0.0)) else False
         return None
     T = said
     for _ in range(2):
@@ -203,7 +229,38 @@ def _check(joints: list, j, test):
         if lands.sum() < 20:
             return None
     test["fit"], test["fits"] = T, gone[lands]
-    return _apart(said, T, gone[lands], near, tight=True) < 1
+    if _apart(said, T, gone[lands], near, tight=True) < 1:
+        return True
+    return None if _aside(said, T, gone[lands], near, test.get("travel", 0.0)) else False
+
+
+def _aside(said, T, pts, near, travel) -> bool:
+    """Is the motion that was seen the one the skeleton said, only about a line a little to one side?
+
+    A joint far down a chain is wherever everything above it has put it. Each
+    of those was measured with a small error of its own, and in a pose that
+    turns them all the errors add up at the far end: the part is some
+    millimetres from where the skeleton has it, and so is the line it turns
+    about. That is no fault of this joint's. The line may be off by what two
+    things measured apart may differ by, going by how far the pose has carried
+    the part. Brought onto the line that was seen, the motion has to be the
+    same as closely as it is asked anywhere.
+    """
+    a, axis, at, _ = screw(said)
+    b, seen, there, _ = screw(T)
+    tilt = float(np.arccos(np.clip(axis @ seen, -1, 1)))
+    if tilt > 0.05 or (a < 1e-6) != (b < 1e-6):
+        return False
+    mid = pts.mean(0)
+    cross = np.cross(axis, seen)
+    S = turn(cross / np.linalg.norm(cross), mid, tilt) if np.linalg.norm(cross) > 1e-9 else np.eye(4)
+    if a >= 1e-6:
+        # a hinge: both lines go by the part, each at the place nearest its middle
+        foot = lambda point, line: point + ((mid - point) @ line) * line
+        S[:3, 3] += foot(there, seen) - apply(S, foot(at, axis)[None])[0]
+        if np.percentile(np.linalg.norm(apply(S, pts) - pts, axis=1), 90) > near + 0.05 * travel:
+            return False
+    return _apart(S @ said @ inverse(S), T, pts, near, tight=True) < 1
 
 
 def _read(j, test):
@@ -264,6 +321,13 @@ def _settle(joints: list, tests: dict, fresh: dict, part: dict) -> dict:
     if it passed in the poses it was tried in. It fails if it was seen to go
     somewhere else and never passed, or went somewhere else twice. One pass
     and one fail is one too few of either.
+
+    A part that rides on another part of its motor is tried with that other
+    part left out of the looks, and it is left out by where the skeleton has
+    it in the pose. A little of it shows through wherever that is a hair off,
+    and what shows through goes its own way. So for such a part one pass
+    stands, whatever the other tries came to: nothing but the part itself
+    lands where two joints together were said to put it.
     """
     state = {}
     for j in _down(joints):
@@ -276,7 +340,9 @@ def _settle(joints: list, tests: dict, fresh: dict, part: dict) -> dict:
             continue
         marks = [_check(joints, j, test) for test in tests[j.motor]]
         good, bad = marks.count(True), marks.count(False)
-        if bad >= 2 or (bad and not good):
+        if j.on is not None and good:
+            state[j.motor] = "holds"
+        elif bad >= 2 or (bad and not good):
             state[j.motor] = "fails"
         elif good and (not bad or good >= 2):
             state[j.motor] = "holds"
@@ -364,7 +430,7 @@ def _seat(joints: list, part: dict, views: list, sure: set, say) -> None:
     """
     by_motor = {j.motor: j for j in joints}
     for j in _down(joints):
-        if j.motor not in part or j.motor not in sure:
+        if j.motor not in part or j.motor not in sure or j.on is not None:
             continue
         pts = part[j.motor]
         pts = pts[Skeleton(joints, None, 0.0).links(pts) == j.motor]  # its own part, not what rides on it
@@ -412,7 +478,9 @@ def _hang(joints: list, j, parent, part: dict, say, shown) -> None:
     if not over or not hasattr(f.eyes, "cloud"):
         return
     top = by_motor[over[-1]]
-    rest = [q for q in joints if q.parent == j.motor and q.seen]
+    if top.on is not None:
+        return  # that one rides on its mate, wherever its mate is
+    rest = [q for q in joints if q.parent == j.motor and q.seen and q.on is None]
     top.parent = j.motor
     for q in rest:
         q.parent = old
