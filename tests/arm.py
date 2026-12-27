@@ -50,3 +50,25 @@ TIED = ARM.replace(
        <geom type="box" size="0.012 0.004 0.011" pos="0.012 0 0"/>
       </body>""",
 ).replace("</worldbody>", """</worldbody><equality><joint joint1="knuckle" joint2="curl"/></equality>""")
+
+# a trunk with an arm hanging straight down at its side: the first joint turns the arm about its own length
+STRAIGHT = """
+<mujoco><compiler angle="radian"/><worldbody>
+ <body pos="0 0 0.9">
+  <geom type="box" size="0.11 0.16 0.3"/>
+  <geom type="box" size="0.07 0.08 0.09" pos="0.01 0 0.39"/>
+  <geom type="box" size="0.06 0.05 0.3" pos="0 -0.08 -0.6"/>
+  <geom type="box" size="0.06 0.05 0.3" pos="0 0.08 -0.6"/>
+  <body name="upper" pos="0 0.21 0.24">
+   <joint name="twist" axis="0 0 1" range="-1.2 1.2"/>
+   <geom type="capsule" size="0.035" fromto="0 0 0 0 0 -0.24"/>
+   <geom type="box" size="0.012 0.03 0.04" pos="0.035 0 -0.1"/>
+   <body name="fore" pos="0 0 -0.27">
+    <joint name="elbow" axis="0 1 0" range="-1.6 0"/>
+    <geom type="capsule" size="0.03" fromto="0 0 0 0 0 -0.2"/>
+    <geom type="box" size="0.014 0.04 0.05" pos="0.005 0 -0.27"/>
+   </body>
+  </body>
+ </body>
+</worldbody></mujoco>
+"""

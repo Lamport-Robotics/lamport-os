@@ -617,6 +617,13 @@ def discover(body: Body, say=None, prove=True) -> Skeleton:
     for j in list(joints):  # every part has been found by now: a second look at one changes nothing about how the others were found
         if j.on is not None and not j.pose and not j.on.pose:
             _further(eyes, j)
+    for j in list(joints):
+        if (_slim(j) or _weak(j)) and not _mates(joints, j):
+            again = _same(j, _wider(eyes, j, _outer(j)))
+            if again is not None:
+                j.axis, j.point, j.per_tick = again.axis, again.point, again.per_tick
+                j.T = j.motion(j.step)
+                say(f"motor {j.motor}: its part hardly went anywhere, measured again further round and close up on its far end")
     _order(eyes, joints, say)
     eyes.go({})
     if prove:
@@ -628,6 +635,108 @@ def discover(body: Body, say=None, prove=True) -> Skeleton:
     clock = body.clock(joints)
     say(f"{clock['looks']} looks and {clock['moves']} moves: about {clock['minutes']:.0f} minutes on a robot that turns {TURN:g} rad/s and takes {LOOK:g} s a look")
     return Skeleton(joints, eyes.cloud, eyes.grain, eyes.looks, eyes.home, clock)
+
+
+def _slim(j: Joint) -> bool:
+    """A hinge that turned its part about the part's own length, so that little of it went anywhere.
+
+    An arm hanging straight, turned about its own length, slides along its
+    own surface. What does leave its place lies a hand's width from the
+    line, and at a third of a radian it goes a few times what two looks
+    differ by. How far it turned and where the line lies are read from that
+    little, and one can be traded for the other: a few per cent in the rate
+    against a centimetre in the line.
+    """
+    if not (j.seen and j.kind == "hinge" and j.on is None and not j.pose):
+        return False
+    d = j.eyes.cloud[j.moved] - j.point
+    out = float(np.percentile(np.linalg.norm(d - np.outer(d @ j.axis, j.axis), axis=1), 90))  # how far from the line its part reaches
+    return abs(j.step * j.per_tick) * out < 8 * j.eyes.near
+
+
+def _weak(j: Joint) -> bool:
+    """A hinge read off the look at the whole robot that could not be turned a third of a radian."""
+    return bool(j.seen and j.kind == "hinge" and j.on is None and not j.pose and not j.eyes.focus and not j.firm)
+
+
+def _outer(j: Joint) -> np.ndarray:
+    """The points of a joint's part that it took furthest: the far end of a limb."""
+    pts = j.eyes.cloud[j.moved]
+    went = np.linalg.norm(apply(j.T, pts) - pts, axis=1)
+    pts = pts[went > 0.5 * went.max()]
+    return pts[:: max(1, len(pts) // 3000)]
+
+
+def _same(j: Joint, again):
+    """A second measurement of a joint, if it is the same joint and had more to go by. Otherwise None."""
+    if again is None or again.kind != "hinge":
+        return None
+    told = lambda q: abs(q.step * q.per_tick) / q.eyes.near  # how far it turned, for how finely it was seen
+    if told(again) < 1.5 * told(j):
+        return None
+    # What it says of the part as it lay in the start pose may differ from the first measurement
+    # by what that one could not see, and no more.
+    pts = j.eyes.cloud[j.moved]
+    gap = np.percentile(np.linalg.norm(apply(again.motion(j.step), pts) - apply(j.T, pts), axis=1), 90)
+    if again.axis @ j.axis < np.cos(np.radians(10)) or abs(again.per_tick / j.per_tick - 1) > 0.25 or gap > 3 * j.eyes.near:
+        return None
+    return again
+
+
+def _wider(top: _Eyes, j: Joint, pts):
+    """Measure a hinge that is already known once more: most of a radian round, in a view of its own.
+
+    The first measurement stopped as soon as it had plenty, a third of a
+    radian, and for a whole limb it was read off the look at the whole robot.
+    Where the line lies is known as well as the part was seen, over how far
+    it turned. pts are points the joint carries: the view is drawn round
+    where they are before and after. Returns the new measurement, or None.
+    """
+    whole = float(np.linalg.norm(top.cloud - (top.cloud.min(0) + top.cloud.max(0)) / 2, axis=1).max())
+
+    def view(ticks):
+        """The ball that holds the points before and after, and how much more a look into it would have to go by."""
+        both = np.vstack([pts, apply(j.motion(ticks), pts)])
+        centre = (both.min(0) + both.max(0)) / 2
+        radius = max(1.4 * float(np.linalg.norm(both - centre, axis=1).max()), 8 * top.grain)
+        # A view sees as finely as it is small, and one that takes in most of the robot is the look
+        # at all of it. A joint measured close up had a view drawn round its part already: a
+        # smaller one is not counted for it, only how much further round it goes.
+        coarse = max(1.0, radius / j.eyes.focus[1]) if j.eyes.focus else min(1.0, radius / whole)
+        return centre, radius, abs(ticks / j.step) / coarse
+
+    want, got = 0.9 / j.per_tick, 0.0
+    if max(view(sign * min(abs(side), want))[2] for sign, side in ((1.0, j.hi), (-1.0, j.lo)) if abs(side) >= 1) < 1.5:
+        return None  # no further round and no closer: it would say what the first one said
+    for sign in (np.sign(j.step), -np.sign(j.step)):  # whichever way it has room, the way it went before first
+        asked = sign * min(abs(j.hi if sign > 0 else j.lo), want)
+        went = top.go({j.motor: asked})[j.motor]
+        top.go({})
+        if abs(went - asked) > 2 + top.slack:
+            went *= 0.9  # something stopped it: stay clear of that
+        if abs(went) > abs(got):
+            got = float(went)
+        if abs(got) >= 0.9 * want:
+            break
+    if abs(got) * j.per_tick < 0.15:
+        return None
+    centre, radius, more = view(got)
+    if more < 1.5:
+        return None
+    eyes = top if radius > 0.7 * whole else top.closer(centre, radius)
+    if len(eyes.cloud) < 200:
+        return None
+    fit, _ = _refine(eyes, j.motor, dict(T=j.motion(got), ticks=got, size=1.0), top.near)
+    if fit is not None:
+        # That started from a line that may be a centimetre out, and had to reach that far. From
+        # where it ended up, a look only has to reach as far as two looks differ.
+        fit = _refine(eyes, j.motor, fit, 0.0)[0] or fit
+    top.go({})
+    if fit is None:
+        return None
+    again = Joint(j.motor, seen=True, step=fit["ticks"], eyes=eyes, moved=fit["moved"])
+    again.T = _write(again, fit["T"], fit["ticks"], fit["slides"])
+    return again
 
 
 def _cramped(j: Joint) -> bool:

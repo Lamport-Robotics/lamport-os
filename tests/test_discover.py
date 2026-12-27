@@ -272,3 +272,23 @@ def test_a_part_that_goes_further_than_the_first_is_looked_for_at_a_smaller_step
     eyes.top = eyes
     assert _stirs(eyes, first)
     assert len(eyes.went) == 2 and abs(eyes.went[1] / eyes.went[0] - 1 / 3) < 0.01
+
+
+def test_a_limb_turned_about_its_own_length_is_measured_again_further_round():
+    """An arm hanging straight at the side of a trunk: the first joint turns it about its own length."""
+    from arm import STRAIGHT
+
+    from lamportos import discover
+
+    body = SimBody(STRAIGHT, seed=7, cameras=14, pixels=160)
+    said = []
+    skeleton = discover(body, say=said.append, prove=False)
+    truth = body.truth()
+    twist = truth["name"].index("twist")
+    j = skeleton.joints[twist]
+    assert sum(f"motor {twist}: its part hardly went anywhere" in line for line in said) == 1
+    # read off the look at the whole robot it came out a centimetre to one side and six per cent fast
+    off = truth["point"][twist] - j.point
+    assert j.kind == "hinge" and j.axis @ truth["axis"][twist] > np.cos(np.radians(0.3))
+    assert np.linalg.norm(off - (off @ j.axis) * j.axis) < 0.001
+    assert abs(j.per_tick / truth["per_tick"][twist] - 1) < 0.005
