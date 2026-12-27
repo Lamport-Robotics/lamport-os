@@ -176,3 +176,68 @@ def test_joints_riding_on_each_other_in_a_ring_can_still_be_asked_whose_a_point_
     label = Skeleton(joints, cloud, 0.001).links()
     assert (label[: len(part)] >= 0).all()
     assert (label[len(part) :] == -1).all()
+
+
+
+def _finger(rng):
+    """A palm and a finger of two bones as points, the second bone geared to the first: one motor curls both."""
+    from lamportos.geometry import apply, turn
+
+    def box(lo, hi, count):  # points on the faces of a box
+        lo, hi = np.array(lo, float), np.array(hi, float)
+        pts = rng.uniform(lo, hi, (count, 3))
+        face = rng.integers(0, 3, count)
+        pts[np.arange(count), face] = np.where(rng.random(count) < 0.5, lo[face], hi[face])
+        return pts
+
+    palm = box([-0.06, -0.02, -0.01], [-0.004, 0.02, 0.01], 3000)
+    bone = box([0.0, -0.006, -0.008], [0.028, 0.006, 0.008], 3000)
+    tip = box([0.03, -0.005, -0.007], [0.055, 0.005, 0.007], 3000)
+    up, knuckle, per = np.array([0.0, 0, 1]), np.array([0.03, 0, 0]), 1e-3
+
+    def look(at, with_bone=True):
+        """What is seen with the motor at this many ticks."""
+        there = turn(up, np.zeros(3), at * per)
+        now = np.vstack([palm] + [apply(there, bone)] * with_bone + [apply(there @ turn(up, knuckle, at * per), tip)])
+        return now + rng.normal(0, 0.0001, now.shape)
+
+    return palm, bone, tip, up, knuckle, per, look
+
+
+def test_a_part_riding_on_another_is_measured_again_with_the_motor_sent_further():
+    """Its turn on its carrier was read out of a tenth of a radian. Half a radian says which way the line points."""
+    from lamportos.discover import Joint, _further
+    from lamportos.geometry import turn
+
+    palm, bone, tip, up, knuckle, per, look = _finger(np.random.default_rng(0))
+    cloud = np.vstack([palm, bone, tip])
+    lean = turn(np.array([1.0, 0, 0]), np.zeros(3), np.radians(3))[:3, :3] @ up  # the line as the first measurement had it
+
+    class View:
+        focus, near, grain = None, 0.0008, 0.0005
+
+    View.cloud = cloud
+    is_bone, is_tip = (np.arange(len(cloud)) // 3000 == k for k in (1, 2))
+    first = Joint(0, seen=True, kind="hinge", axis=up, point=np.zeros(3), per_tick=per, step=150.0, eyes=View, moved=is_bone, hi=600.0)
+    first.T = first.motion(150.0)
+    second = Joint(1, seen=True, kind="hinge", axis=lean, point=knuckle, per_tick=1.02 * per, step=150.0, eyes=View, moved=is_tip, hi=600.0, drive=0, on=first, parent=0)
+
+    class Eyes:
+        near = View.near
+
+        def go(self, offsets):
+            self.at = float(offsets.get(0, 0.0))
+            return np.array([self.at, self.at])
+
+        def see(self, focus=None):
+            return look(self.at)
+
+    _further(Eyes(), second)
+    off = knuckle - second.point
+    assert second.axis @ up > np.cos(np.radians(0.5))
+    assert np.linalg.norm(off - (off @ second.axis) * second.axis) < 0.0003
+    assert abs(second.per_tick / per - 1) < 0.005
+    # one that cannot go further than it was measured at is left as it was
+    second.axis, second.per_tick, second.hi = lean, 1.02 * per, 200.0
+    _further(Eyes(), second)
+    assert second.axis @ lean > 1 - 1e-12 and second.per_tick == 1.02 * per

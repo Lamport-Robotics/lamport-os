@@ -447,6 +447,60 @@ def _rides(eyes: _Eyes, parts: list, new: Joint) -> None:
         cases = accounts(got)
 
 
+def _further(eyes: _Eyes, over: Joint) -> None:
+    """Measure a part that rides on another part of its motor once more, with the motor sent further.
+
+    What it does on the part that carries it was read out of the step the two
+    were found at, with the carrier's motion taken off. A tenth of a radian
+    or so is what that leaves, and a direction read out of so little is a few
+    degrees out. By now it is known where both parts go, so they can be
+    followed to where this one has turned half a radian on its carrier. One
+    look there says where each of them is, and what is between the two is
+    this joint again, over four times the angle. It is kept if it tells the
+    same story as the first measurement.
+    """
+    under, motor = over.on, _drive(over)
+    if over.kind != "hinge" or over.per_tick <= 0:
+        return
+    first = abs(over.step * over.per_tick)
+    room = {1.0: max(over.hi, 0.0), -1.0: max(-over.lo, 0.0)}
+    sign = max(room, key=lambda s: (min(room[s], 0.5 / over.per_tick), s == np.sign(over.step)))
+    got = eyes.go({motor: sign * min(room[sign], 0.5 / over.per_tick)})[motor]
+    if abs(got) * over.per_tick < 2 * first:
+        eyes.go({})
+        return  # it cannot be taken far enough for a second look to say more than the first
+    mine, its = (q.eyes.cloud[q.moved][:: max(1, int(q.moved.sum()) // 3000)] for q in (over, under))
+    focus, near = None, eyes.near
+    close = [q for q in (over, under) if q.eyes.focus]
+    if close:
+        spots = np.vstack([apply(over.alone(got), mine), apply(under.alone(got), its)])
+        centre = (spots.min(0) + spots.max(0)) / 2
+        radius = max(1.3 * np.linalg.norm(spots - centre, axis=1).max(), 8 * min(q.eyes.grain for q in close))
+        focus, near = (centre, radius), max(q.eyes.near * max(1.0, radius / q.eyes.focus[1]) for q in close)
+    cloud = eyes.see(focus)
+    eyes.go({})
+    if len(cloud) < 50:
+        return
+    tree = cKDTree(cloud)
+
+    def seen(pts, T):
+        """Where a part is in this look, starting from where the skeleton has it."""
+        for reach in (3 * near, 2 * near):
+            T, miss = align(pts, cloud, tree, T, reach=reach, keep=0.9)
+        lands = tree.query(apply(T, pts))[0] < near
+        if miss > near or lands.sum() < 20 or lands.mean() < 0.6:
+            return None
+        return align(pts[lands], cloud, tree, T, reach=2 * near, keep=0.95)[0]
+
+    carrier, part = seen(its, under.alone(got)), seen(mine, over.alone(got))
+    if carrier is None or part is None:
+        return
+    angle, axis, point, _ = screw(inverse(carrier) @ part)
+    axis, rate = (-axis if got < 0 else axis), angle / abs(got)
+    if abs(rate / over.per_tick - 1) < 0.15 and axis @ over.axis > np.cos(np.radians(10)):
+        over.axis, over.point, over.per_tick = axis, point, rate
+
+
 def _mount(over: Joint, under: Joint):
     """Rewrite a part as riding on another part of its motor: what is left of its motion once that one's is taken off.
 
@@ -555,6 +609,9 @@ def discover(body: Body, say=None, prove=True) -> Skeleton:
                     if q.on is j:  # what rides on it rides on the new measurement of it
                         _mount(q, freed)
                 say(f"motor {j.motor}: had no room, measured again with {len(freed.pose)} others held aside")
+    for j in list(joints):  # every part has been found by now: a second look at one changes nothing about how the others were found
+        if j.on is not None and not j.pose and not j.on.pose:
+            _further(eyes, j)
     _order(eyes, joints, say)
     eyes.go({})
     if prove:
