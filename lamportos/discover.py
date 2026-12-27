@@ -558,14 +558,19 @@ def _stirs(eyes: _Eyes, j: Joint) -> bool:
     far = float(np.percentile(np.linalg.norm(apply(j.T, pts) - pts, axis=1), 90))
     for reach in (6 * eyes.near, 24 * eyes.near):
         share = min(1.0, 0.7 * reach / max(far, 1e-9))  # far enough that a part geared about like the first one shows, and is still within reach
-        got = eyes.go({j.motor: share * j.step})[j.motor]
-        cloud = eyes.see()
-        eyes.go({})
-        if len(cloud) < 50 or abs(got) < 1:
-            return False
-        fit, _ = _fit(eyes, cloud, cKDTree(cloud), np.eye(4), reach)
-        if fit and fit["big"]:
-            return True
+        # A part that rides on the first one goes two or three times as far as it does, and is out
+        # of reach where the first is well within it. A third of the way there it is within reach too.
+        for part in (1.0, 1 / 3):
+            got = eyes.go({j.motor: part * share * j.step})[j.motor]
+            cloud = eyes.see()
+            eyes.go({})
+            if len(cloud) < 50 or abs(got) < 1:
+                return False
+            fit, _ = _fit(eyes, cloud, cKDTree(cloud), np.eye(4), reach)
+            if fit and fit["big"]:
+                return True
+            if fit:
+                break  # something was followed, and it is small: less far it is smaller still
         if share >= 1.0:
             break
     return False

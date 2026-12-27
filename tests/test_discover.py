@@ -241,3 +241,34 @@ def test_a_part_riding_on_another_is_measured_again_with_the_motor_sent_further(
     second.axis, second.per_tick, second.hi = lean, 1.02 * per, 200.0
     _further(Eyes(), second)
     assert second.axis @ lean > 1 - 1e-12 and second.per_tick == 1.02 * per
+
+
+def test_a_part_that_goes_further_than_the_first_is_looked_for_at_a_smaller_step():
+    """With the first bone at half a radian the second is out of reach at any step meant for a part geared like the first."""
+    from lamportos.discover import Joint, _stirs
+
+    palm, bone, tip, up, _, per, look = _finger(np.random.default_rng(0))
+
+    class Bone:
+        cloud, near = bone, 0.0008
+
+    first = Joint(0, seen=True, kind="hinge", axis=up, point=np.zeros(3), per_tick=per, step=560.0, eyes=Bone, moved=np.ones(len(bone), bool))
+    first.T = first.motion(first.step)
+
+    class Eyes:  # the view the first bone is left out of
+        near, grain, floor, focus, slack = 0.0008, 0.0005, 0, None, 0.0
+        cloud = np.vstack([palm, tip])
+        went = []
+
+        def go(self, offsets):
+            self.at = float(offsets.get(0, 0.0))
+            self.went += [self.at] if self.at else []
+            return np.array([self.at])
+
+        def see(self, focus=None):
+            return look(self.at, with_bone=False)
+
+    eyes = Eyes()
+    eyes.top = eyes
+    assert _stirs(eyes, first)
+    assert len(eyes.went) == 2 and abs(eyes.went[1] / eyes.went[0] - 1 / 3) < 0.01
