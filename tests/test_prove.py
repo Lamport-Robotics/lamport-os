@@ -141,3 +141,40 @@ def test_one_pass_stands_for_a_part_that_rides_on_another_part_of_its_motor(monk
     monkeypatch.setattr(proving, "_check", lambda joints, j, test: test)
     state = proving._settle([knuckle, other, tip], marks, {0: [], 1: [], 2: []}, {})
     assert state == {0: "holds", 1: "fails", 2: "holds"}
+
+
+def test_two_readings_that_lean_apart_do_not_agree_though_the_part_lands_alike():
+    """A rod lands in the same place whether or not it also twists about its own length. What hangs on it would not."""
+    from lamportos.prove import _apart, _same
+
+    rng = np.random.default_rng(0)
+    rod = rng.uniform([0, -0.002, -0.002], [0.25, 0.002, 0.002], (300, 3))  # a slender part, reaching out from the hinge along x
+    up, near = np.array([0.0, 0, 1]), 0.003
+    first = turn(up, np.zeros(3), 0.5)
+    along = first[:3, :3] @ np.array([1.0, 0, 0])  # where the rod points once it has turned
+    other = turn(along, np.zeros(3), 0.25) @ first  # the same turn, and a twist about the rod on top
+    assert _apart(first, other, rod, near) < 1  # the rod itself lands where it did
+    assert _same(first, other, rod, near) >= 1  # and it is another joint all the same: its line leans well away
+    assert _same(first, turn(up, np.array([0.0005, 0, 0]), 0.505), rod, near) < 1  # a hair to one side and one in a hundred further: the same
+    assert _same(first, turn(up, np.zeros(3), 0.56), rod[rod[:, 0] < 0.02], near) >= 1  # close to the line it hardly shows, and it goes an eighth further for the same ticks
+
+
+def test_a_fresh_measurement_that_tells_another_story_fails_a_joint_nothing_spoke_for(monkeypatch):
+    """Measured from scratch in another pose and found to be something else, with no try that passed: it did not hold."""
+    import lamportos.prove as proving
+    from lamportos.discover import Joint
+
+    def joint(motor, axis):
+        j = Joint(motor, seen=True, kind="hinge", axis=np.array(axis, float), point=np.zeros(3), per_tick=1e-3, step=300.0)
+        j.eyes = proving._Near(0.003)
+        return j
+
+    first, pose = joint(0, [0, 0, 1]), np.zeros(1)
+    rng = np.random.default_rng(1)
+    part = {0: rng.uniform(-0.05, 0.05, (200, 3)) + [0.1, 0, 0]}
+    monkeypatch.setattr(proving, "_check", lambda joints, j, test: test)
+    told = lambda fresh, marks=(): proving._settle([first], {0: list(marks)}, {0: fresh}, part)[0]
+    assert told([(pose, joint(0, [0, 0, 1]), True)]) == "holds"
+    assert told([(pose, joint(0, [0, 1, 0]), True)]) == "fails"  # from scratch, about another line
+    assert told([(pose, joint(0, [0, 1, 0]), False)]) == "open"  # only read off a try: that is not a measurement of its own
+    assert told([(pose, joint(0, [0, 1, 0]), True)], marks=[True]) == "holds"  # it passed where it was tried

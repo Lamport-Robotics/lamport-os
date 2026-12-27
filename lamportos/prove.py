@@ -309,6 +309,31 @@ def _apart(a, b, pts, near, tight=False) -> float:
     return float(gap / (0.5 * near + 0.06 * moved if tight else near + 0.05 * moved))
 
 
+LEAN, RATE = 0.1, 0.05  # how far two readings of one joint may lean apart, in radians, and differ in how far a tick takes it
+
+
+def _same(a, b, pts, near) -> float:
+    """How far two readings of a joint, taken apart, are from telling one story. Under 1 they agree.
+
+    Where they put the joint's own part is not all of it. A part that lies
+    along the line it turns about lands in nearly the same place under two
+    hinges that lean well apart, and whatever hangs further out on it would
+    not. So the two lines may also lean apart only so far, and a tick may
+    take the part only so much further in one reading than in the other.
+    """
+    gap = _apart(a, b, pts, near)
+    (ta, la, _, sa), (tb, lb, _, sb) = screw(a), screw(b)
+    if (ta < 1e-6) != (tb < 1e-6):
+        return max(gap, 2.0)  # one turns and the other slides
+    far = (ta, tb) if ta >= 1e-6 else (sa, sb)
+    if min(far) < 1e-9:
+        return gap
+    lean = float(np.arccos(np.clip(la @ lb, -1, 1)))
+    if not np.isfinite(lean):
+        return gap  # half a turn has no one line to compare
+    return max(gap, lean / LEAN, abs(far[1] / far[0] - 1) / RATE)
+
+
 def _back(F, again, ticks):
     """A motion measured in another pose, as it would be in the start pose if F is what carried the joint there."""
     return inverse(F) @ again.motion(ticks) @ F
@@ -320,7 +345,9 @@ def _settle(joints: list, tests: dict, fresh: dict, part: dict) -> dict:
     A joint holds if every fresh measurement of it agrees with the first, or
     if it passed in the poses it was tried in. It fails if it was seen to go
     somewhere else and never passed, or went somewhere else twice. One pass
-    and one fail is one too few of either.
+    and one fail is one too few of either. A measurement made from scratch in
+    another pose that tells another story than the first is a fail of that
+    kind too, while nothing has spoken for the joint.
 
     A part that rides on another part of its motor is tried with that other
     part left out of the looks, and it is left out by where the skeleton has
@@ -332,17 +359,19 @@ def _settle(joints: list, tests: dict, fresh: dict, part: dict) -> dict:
     state = {}
     for j in _down(joints):
         t, seen = _dose(j), fresh[j.motor]
-        if seen and all(
-            _apart(j.motion(t), _back(_frames(joints, pose).get(j.parent, np.eye(4)), f, t), part[j.motor], max(j.eyes.near, f.eyes.near)) < 1
+        agrees = [
+            _same(j.motion(t), _back(_frames(joints, pose).get(j.parent, np.eye(4)), f, t), part[j.motor], max(j.eyes.near, f.eyes.near)) < 1
             for pose, f, _ in seen
-        ):
+        ]
+        if seen and all(agrees):
             state[j.motor] = "holds"
             continue
         marks = [_check(joints, j, test) for test in tests[j.motor]]
         good, bad = marks.count(True), marks.count(False)
+        other = any(scratch and not ok for ok, (_, _, scratch) in zip(agrees, seen))
         if j.on is not None and good:
             state[j.motor] = "holds"
-        elif bad >= 2 or (bad and not good):
+        elif bad >= 2 or ((bad or other) and not good):
             state[j.motor] = "fails"
         elif good and (not bad or good >= 2):
             state[j.motor] = "holds"
@@ -512,10 +541,10 @@ def _place(joints: list, j, seen: list, pts, sure: set):
     kept, pair, back = {}, {}, {}
     for parent in here + others:
         b = back[parent] = [(_frames(joints, pose).get(parent, np.eye(4)), f, max(j.eyes.near, f.eyes.near)) for pose, f, _ in seen]
-        kept[parent] = max(_apart(j.motion(t), _back(F, f, t), pts, near) for F, f, near in b)
+        kept[parent] = max(_same(j.motion(t), _back(F, f, t), pts, near) for F, f, near in b)
         if len(full) >= 2:
             F0, f0, n0 = b[full[0]]
-            pair[parent] = max(_apart(_back(F0, f0, t), _back(F, f, t), pts, max(n0, near)) for F, f, near in [b[k] for k in full[1:]])
+            pair[parent] = max(_same(_back(F0, f0, t), _back(F, f, t), pts, max(n0, near)) for F, f, near in [b[k] for k in full[1:]])
 
     def fresh(parent):
         pool = full or range(len(seen))
