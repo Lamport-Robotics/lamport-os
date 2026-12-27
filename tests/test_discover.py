@@ -102,6 +102,25 @@ def test_a_stray_point_does_not_decide_where_to_look():
     assert len(got) == len(part) and np.abs(got - got.mean(0)).max() < 0.03
 
 
+def test_points_scattered_over_the_robot_do_not_pass_for_one_wide_part():
+    """From afar a finger is a few dozen points, and as many stray ones turn up all over. Together they are no part a yard across."""
+    from lamportos.discover import _target
+    from lamportos.geometry import slide
+
+    finger = sheet((0.50, 0.53), (0.20, 0.22))
+    rng = np.random.default_rng(0)
+    strays = rng.uniform(-0.4, 0.4, (len(finger), 3))
+    view = View(np.vstack([strays, finger]), near=0.009)
+    view.grain = 0.006
+    fit = dict(T=slide(np.array([0.0, 0, 1.0]), 0.02), moved=np.ones(len(view.cloud), bool), far=0.02)  # it went two scatters far
+    centre, radius = _target(view, fit, np.zeros((0, 3)))  # a closer look, at the finger
+    assert np.linalg.norm(centre - np.array([0.515, 0.21, 0.01])) < 0.02 and radius < 0.1
+    wide = np.vstack([sheet((-0.4, 0.4), (-0.2, 0.2), step=0.01), finger])  # a part that size, all of a piece, is measured well from here
+    view = View(wide, near=0.009)
+    view.grain = 0.006
+    assert _target(view, dict(T=fit["T"], moved=np.arange(len(wide)) < len(wide) - len(finger), far=0.02), np.zeros((0, 3))) is None
+
+
 def test_what_is_seen_back_in_its_place_was_not_carried():
     """A part slides over its neighbour and hides a strip of it. Half way there the strip was still in view."""
     from scipy.spatial import cKDTree

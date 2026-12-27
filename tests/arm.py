@@ -37,3 +37,16 @@ GEARED = ARM.replace(
 ).replace(
     """<joint name="swing" axis="0 0 1" range="-0.8 0.2"/>""", """<joint name="other" type="slide" axis="0 -1 0" range="0 0.03"/>"""
 ).replace("</worldbody>", """</worldbody><equality><joint joint1="other" joint2="open"/></equality>""")
+
+# the same arm with a finger of two bones in place of the one that swings: one motor curls it, and its
+# second knuckle is geared to its first, as on a hand with fewer servos than joints
+TIED = ARM.replace(
+    """<joint name="swing" axis="0 0 1" range="-0.8 0.2"/>
+      <geom type="box" size="0.025 0.004 0.012" pos="0.025 0 0"/>""",
+    """<joint name="curl" axis="0 0 1" range="-0.9 0.1"/>
+      <geom type="box" size="0.014 0.004 0.012" pos="0.014 0 0"/>
+      <body name="tip" pos="0.03 0 0">
+       <joint name="knuckle" axis="0 0 1" range="-0.9 0.1"/>
+       <geom type="box" size="0.012 0.004 0.011" pos="0.012 0 0"/>
+      </body>""",
+).replace("</worldbody>", """</worldbody><equality><joint joint1="knuckle" joint2="curl"/></equality>""")

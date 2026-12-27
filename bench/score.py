@@ -8,7 +8,9 @@ def parts(truth) -> list:
     A motor can move several parts. Each is listed with the motor that drives
     it. Where one such part rides on another that the same motor moves, what
     shows is the two motions together. Slides along a rail add up to one
-    slide. Anything else is not one joint, and is marked as such.
+    slide. Anything else is not one joint seen from outside, and is marked as
+    such: it can only be found as what it is, a joint on the part that carries
+    it, and "rides" says which part that is.
     """
     n = len(truth["name"])
     rows = [
@@ -23,6 +25,7 @@ def parts(truth) -> list:
             chain.append(rows[up])
             up = rows[up]["parent"]
         r["above"], r["one"] = up, True
+        r["rides"] = r["parent"] if len(chain) > 1 else None
         if len(chain) > 1:
             if any(c["hinge"] for c in chain):
                 r["one"] = False
@@ -34,11 +37,11 @@ def parts(truth) -> list:
     return rows
 
 
-def _cost(j, r) -> float:
-    """How unlike a found joint and a true part are."""
+def _cost(j, r, rides=False) -> float:
+    """How unlike a found joint and a true part are. rides: the joint was found as riding on another part of its motor."""
     if (j.kind == "hinge") != r["hinge"]:
         return 1e6
-    axis, per = r["flat"]
+    axis, per = (r["axis"], r["per_tick"]) if rides else r["flat"]
     out = float(np.degrees(np.arccos(np.clip(j.axis @ axis, -1, 1)))) + 100 * abs(np.log(j.per_tick / per))
     if r["hinge"]:
         off = r["point"] - j.point
@@ -51,7 +54,10 @@ def score(skeleton, truth) -> dict:
     drive = lambda j: j.motor if getattr(j, "drive", None) is None else j.drive
     # which found joint is which true part: within one motor, whichever is most alike
     match, taken = {}, set()
-    pairs = sorted((_cost(j, r), j.motor, r["id"]) for j in skeleton.joints if j.seen for r in true if r["motor"] == drive(j) and r["one"])
+    by = {j.motor: j for j in skeleton.joints}
+    rides = lambda j: j.parent in by and drive(by[j.parent]) == drive(j)  # hung on another part of its own motor: its numbers are its own joint's, not what shows from outside
+    fits = lambda j, r: r["motor"] == drive(j) and (r["rides"] is not None if rides(j) else r["one"])
+    pairs = sorted((_cost(j, r, rides(j)), j.motor, r["id"]) for j in skeleton.joints if j.seen for r in true if fits(j, r))
     for _, a, b in pairs:
         if a not in match and b not in taken:
             match[a], _ = b, taken.add(b)
@@ -73,9 +79,9 @@ def score(skeleton, truth) -> dict:
         j = found.get(r["id"])
         row = dict(motor=r["motor"], name=r["name"], seen=j is not None, one=r["one"])
         if j is not None:
-            axis, per = r["flat"]
+            axis, per = (r["axis"], r["per_tick"]) if rides(j) else r["flat"]
             row["kind"] = (j.kind == "hinge") == r["hinge"]
-            row["parent"] = (None if j.parent is None else match.get(j.parent, -1)) == above(r)
+            row["parent"] = (None if j.parent is None else match.get(j.parent, -1)) == (r["rides"] if rides(j) else above(r))
             row["axis_deg"] = float(np.degrees(np.arccos(float(np.clip(j.axis @ axis, -1, 1)))))
             if r["hinge"] and j.kind == "hinge":
                 off = r["point"] - j.point
