@@ -292,6 +292,28 @@ Where it falls short, and it says so itself in every case but the wrong joints:
 The worst reach in a row follows from this. Where a joint in a limb is wrong or missing, the limb
 ends up millimetres or centimetres out: 55 mm on TIAGo, 44 on Adam Lite.
 
+### Imago
+
+Imago is our own humanoid: 1.5 m tall, 42 motors. It is not in Menagerie and LamportOS was not
+built against it. It was learned once, hung on a stand, with no setting changed.
+
+| robot | motors | parts found, of those that move | right | robot time | reach after one look | carried |
+|---|---|---|---|---|---|---|
+| Lamport Imago | 42, moving 52 parts | 41 of 52 | 38 | 77 min | 0.80 mm (14.49) | 0 of 3 |
+
+Every joint of the legs, the waist, the neck and both arms down to the wrists was found and is
+right: 30 of 30. The two feet and the head went to the points they were shown to within 0.3 mm.
+
+The hands are where it falls short. Each hand has six motors, and five of them bend a finger whose
+second knuckle is tied to the first. Eight of the twelve finger motors are right, three are wrong
+and one was left out by the check in other poses. None of the ten tied knuckles was found, and four
+parts were reported that are not there. The ends of the fingers came 0.1 to 14 mm from their
+points. The can was taken hold of three times and did not stay in the hand once.
+
+One run, at commit 33fe832, 77 minutes of robot time. The first run stopped before the check in
+other poses: three joints of the left arm had been put riding on each other in a ring. That check
+is what mends such a ring, and now it gets to.
+
 ### Picking something up
 
 <p align="center">
