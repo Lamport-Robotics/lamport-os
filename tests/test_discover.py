@@ -139,3 +139,21 @@ def test_a_joint_measured_with_others_held_aside_does_not_claim_them():
     j.pose = {}  # without that, gone from its place and a surface where the motion would put it reads as carried
     yes, no = _verdict(j, np.vstack([part, rest, aside]))
     assert yes[b:].all()
+
+
+def test_joints_riding_on_each_other_in_a_ring_can_still_be_asked_whose_a_point_is():
+    """Ordering can leave three joints each riding on the next. Proving mends that, and asks this first."""
+    from scipy.spatial import cKDTree
+
+    from lamportos.discover import Joint, Skeleton
+    from lamportos.geometry import apply, slide
+
+    part = sheet((0.0, 0.06), (0.0, 0.03))
+    rest = sheet((0.08, 0.14), (0.04, 0.07))
+    T = slide(np.array([1.0, 0, 0]), 0.08)
+    cloud = np.vstack([part, rest])
+    after = cKDTree(np.vstack([apply(T, part), rest]))
+    joints = [Joint(m, seen=True, kind="slider", T=T, eyes=View(cloud), after=after, parent=(m + 1) % 3) for m in range(3)]
+    label = Skeleton(joints, cloud, 0.001).links()
+    assert (label[: len(part)] >= 0).all()
+    assert (label[len(part) :] == -1).all()

@@ -84,8 +84,8 @@ class Skeleton:
         points = self.cloud if points is None else points
         by_motor = {j.motor: j for j in self.joints}
 
-        def depth(j):
-            return 0 if j.parent is None else 1 + depth(by_motor[j.parent])
+        def depth(j, hops=0):  # ordering can leave a few joints riding on each other in a ring, until proving mends it
+            return 0 if j.parent is None or hops > len(self.joints) else 1 + depth(by_motor[j.parent], hops + 1)
 
         label, deepest = np.full(len(points), -1), np.full(len(points), -1)
         for j in self.joints:
