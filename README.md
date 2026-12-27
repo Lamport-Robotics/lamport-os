@@ -306,9 +306,12 @@ right: 30 of 30. The two feet and the head went to the points they were shown to
 
 The hands are where it falls short. Each hand has six motors, and five of them bend a finger whose
 second knuckle is tied to the first. Eight of the twelve finger motors are right, three are wrong
-and one was left out by the check in other poses. None of the ten tied knuckles was found, and four
-parts were reported that are not there. The ends of the fingers came 0.1 to 14 mm from their
-points. The can was taken hold of three times and did not stay in the hand once.
+and one was left out by the check in other poses. Of the ten tied knuckles three were noticed and
+seven were not. A knuckle tied to the one before it turns about two axes at once. It was written
+down as one hinge next to the first knuckle, which is not what it is, and the count above gives it
+no credit. One part was reported that is not there, a slide at the right shoulder. The ends of the
+fingers came 0.1 to 14 mm from their points. The can was taken hold of three times and did not
+stay in the hand once.
 
 One run, at commit 33fe832, 77 minutes of robot time. The first run stopped before the check in
 other poses: three joints of the left arm had been put riding on each other in a ring. That check
