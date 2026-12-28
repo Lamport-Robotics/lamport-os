@@ -179,120 +179,129 @@ arriving turned are from `bdd5570` and `5dda4b4`, the random bodies from `ba1a53
 camera's three robots from `5dda4b4`. What changed from there to `591d8fc` is for cameras that
 stand still, and leaves the other cameras' pictures the same to the bit. `ab23162` and `1f69781`
 changed the learning itself: parts chained on one motor, and the time a robot with many motors
-takes. Only [Imago](#imago) has been learned again since.
+takes. The [63 robots](#63-robots) were all learned again after that, in one run at `1ba2c7c`, and
+the cans in their last column are from that same run. [Imago](#imago) is from `1f69781`.
 
 ### 63 robots
 
 Every model in MuJoCo Menagerie that has joints and is not driven by muscles, learned from
 nothing, one after the other, with no setting changed between them.
 
-All 63 were learned. Between them they have 987 motors, which move 1030 parts. 920 of those parts
-were found and 883 are right: the right kind of joint, on the right part, its axis within 3°. 41
+All 63 were learned. Between them they have 987 motors, which move 1030 parts. 916 of those parts
+were found and 885 are right: the right kind of joint, on the right part, its axis within 3°. 40
 robots came out whole, with every part found and right.
 
 "Robot time" is what the moves and looks would take on a robot that turns one radian a second and
-needs half a second for a look. Most arms are 3 to 6 minutes and the Unitree G1 is 21. Five of
-the 63 are over half an hour: Talos takes an hour and the fruit fly, with 102 joints, close to two.
+needs half a second for a look. Most arms are 3 to 6 minutes and the Unitree G1 is 18. Four of
+the 63 are over half an hour: Stretch 32 minutes, ToddlerBot 38, Talos 49, and the fruit fly, with
+102 joints, two and a half hours.
 
 | robot | motors | parts found, of those that move | right | robot time | reach after one look | carried |
 |---|---|---|---|---|---|---|
 | **arms** | | | | | | |
-| AgileX Piper | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.10 mm (0.18) | 3 of 3 |
-| ARX L5 | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.09 mm (0.23) | 3 of 3 |
+| AgileX Piper | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.11 mm (0.21) | 3 of 3 |
+| ARX L5 | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.09 mm (0.15) | 3 of 3 |
 | Dynamixel 2R | 2 | 2 of 2 | 2 | 1 min | 0.26 mm (0.37) |  |
-| Fanuc CRX-5iA | 6 | 6 of 6 | 6 | 5 min | 0.11 mm (0.14) |  |
-| Flexiv Rizon 4 | 7 | 6 of 7 | 6 | 5 min | 0.15 mm (0.16) |  |
-| Franka Panda | 8, moving 9 parts | 9 of 9 | 9 | 5 min | 0.05 mm (0.09) | 3 of 3 |
-| Franka FR3 | 7 | 7 of 7 | 7 | 5 min | 0.05 mm (0.15) |  |
-| Google Robot | 9 | 9 of 9 | 9 | 6 min | 0.11 mm (0.22) | 3 of 3 |
-| I2RT YAM | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.08 mm (0.18) | 3 of 3 |
-| Kinova Gen3 | 7 | 7 of 7 | 7 | 5 min | 0.05 mm (0.05) |  |
-| KUKA iiwa 14 | 7 | 6 of 7 | 6 | 4 min | 0.15 mm (0.39) |  |
+| Fanuc CRX-5iA | 6 | 6 of 6 | 6 | 5 min | 0.08 mm (0.11) |  |
+| Flexiv Rizon 4 | 7 | 6 of 7 | 6 | 4 min | 0.07 mm (0.13) |  |
+| Franka Panda | 8, moving 9 parts | 9 of 9 | 9 | 5 min | 0.06 mm (0.12) | 3 of 3 |
+| Franka FR3 | 7 | 7 of 7 | 7 | 5 min | 0.10 mm (0.15) |  |
+| Google Robot | 9 | 9 of 9 | 9 | 6 min | 0.09 mm (0.22) | 3 of 3 |
+| I2RT YAM | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.09 mm (0.15) | 3 of 3 |
+| Kinova Gen3 | 7 | 7 of 7 | 7 | 4 min | 0.05 mm (0.10) |  |
+| KUKA iiwa 14 | 7 | 6 of 7 | 6 | 4 min | 0.15 mm (0.42) |  |
 | Low-cost robot arm | 6 | 6 of 6 | 6 | 3 min | 0.04 mm (0.04) | 3 of 3 |
-| Rethink Sawyer | 7 | 7 of 7 | 7 | 6 min | 0.04 mm (0.10) |  |
-| Robotis OMY | 6 | 5 of 6 | 5 | 5 min | 0.11 mm (0.33) |  |
-| SO-101 | 6 | 6 of 6 | 6 | 3 min | 0.04 mm (0.04) | 3 of 3 |
-| Seeed reBot arm | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.10 mm (0.12) | no place to try |
-| Trossen ViperX 300 S | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.07 mm (0.12) | 3 of 3 |
-| Trossen WidowX 250 S | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.06 mm (0.21) | 3 of 3 |
-| Trossen WidowX AI | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.06 mm (0.11) | 3 of 3 |
-| SO-ARM100 | 6 | 6 of 6 | 6 | 3 min | 0.05 mm (0.05) | 3 of 3 |
-| UFactory Lite 6 | 7, moving 8 parts | 8 of 8 | 8 | 5 min | 0.12 mm (0.54) | 2 of 3 |
-| UFactory xArm 7 † | 12, moving 13 parts | 13 of 13 | 13 | 9 min | 0.10 mm (0.20) | 3 of 3 |
-| Unitree Z1 | 7 | 7 of 7 | 7 | 3 min | 0.08 mm (0.13) | 3 of 3 |
+| Rethink Sawyer | 7 | 7 of 7 | 7 | 6 min | 0.10 mm (0.12) |  |
+| Robotis OMY | 6 | 5 of 6 | 5 | 5 min | 0.08 mm (0.15) |  |
+| SO-101 | 6 | 6 of 6 | 6 | 3 min | 0.03 mm (0.04) | 3 of 3 |
+| Seeed reBot arm | 7, moving 8 parts | 8 of 8 | 8 | 3 min | 0.08 mm (0.18) | no place to try |
+| Trossen ViperX 300 S | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.09 mm (0.25) | 3 of 3 |
+| Trossen WidowX 250 S | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.05 mm (0.11) | 3 of 3 |
+| Trossen WidowX AI | 7, moving 8 parts | 8 of 8 | 8 | 4 min | 0.05 mm (0.06) | 3 of 3 |
+| SO-ARM100 | 6 | 6 of 6 | 6 | 3 min | 0.04 mm (0.05) | 3 of 3 |
+| UFactory Lite 6 | 7, moving 8 parts | 8 of 8 | 8 | 5 min | 0.29 mm (0.90) | 2 of 3 |
+| UFactory xArm 7 | 12, moving 13 parts | 12 of 13 | 12 | 9 min | 0.13 mm (0.19) | 3 of 3 |
+| Unitree Z1 | 7 | 7 of 7 | 7 | 3 min | 0.11 mm (0.13) | 3 of 3 |
 | UR5e | 6 | 5 of 6 | 5 | 5 min | 0.10 mm (0.16) |  |
-| UR10e | 6 | 5 of 6 | 5 | 5 min | 0.17 mm (0.22) |  |
+| UR10e | 6 | 5 of 6 | 5 | 5 min | 0.14 mm (0.22) |  |
 | **two arms** | | | | | | |
-| ALOHA 2 | 14, moving 16 parts | 16 of 16 | 16 | 11 min | 0.20 mm (1.97) | 3 of 3 |
-| Franka FR3, two arms | 14 | 14 of 14 | 14 | 9 min | 0.34 mm (1.24) |  |
+| ALOHA 2 | 14, moving 16 parts | 16 of 16 | 16 | 9 min | 0.25 mm (1.53) | 3 of 3 |
+| Franka FR3, two arms | 14 | 14 of 14 | 14 | 9 min | 0.22 mm (0.51) |  |
 | **hands and grippers** | | | | | | |
-| LEAP Hand | 16 | 16 of 16 | 13 | 9 min | 0.04 mm (1.86) |  |
-| Robotiq 2F-85 | 7, moving 8 parts | 8 of 8 | 7 | 4 min | 0.02 mm (0.20) |  |
-| Shadow DEX-EE † | 12 | 11 of 12 | 7 | 9 min | 0.40 mm (3.25) |  |
-| Shadow Hand | 24 | 24 of 24 | 24 | 18 min | 0.03 mm (0.10) | no place to try |
-| Sharpa Wave | 22 | 22 of 22 | 22 | 14 min | 0.03 mm (0.08) |  |
-| Tetheria Aero Hand † | 11, moving 16 parts | 13 of 16 | 13 | 15 min | 0.04 mm (9.44) | no place to try |
-| UMI gripper † | 8 | 5 of 8 | 2 | 19 min | 0.03 mm (21.22) |  |
-| Allegro Hand | 16 | 16 of 16 | 16 | 8 min | 0.04 mm (0.08) |  |
+| LEAP Hand | 16 | 16 of 16 | 16 | 8 min | 0.03 mm (0.08) |  |
+| Robotiq 2F-85 | 7, moving 8 parts | 8 of 8 | 7 | 3 min | 0.02 mm (0.19) |  |
+| Shadow DEX-EE | 12 | 10 of 12 | 8 | 11 min | 0.28 mm (1.03) |  |
+| Shadow Hand | 24 | 23 of 24 | 23 | 14 min | 0.03 mm (0.06) | no place to try |
+| Sharpa Wave | 22 | 22 of 22 | 22 | 12 min | 0.03 mm (0.08) |  |
+| Tetheria Aero Hand | 11, moving 16 parts | 16 of 16 | 16 | 7 min | 0.03 mm (8.23) | no place to try |
+| UMI gripper | 8 | 4 of 8 | 2 | 18 min | 0.04 mm (0.06) |  |
+| Allegro Hand | 16 | 16 of 16 | 16 | 8 min | 0.04 mm (0.10) |  |
 | **four legs** | | | | | | |
-| ANYmal B | 12 | 12 of 12 | 12 | 7 min | 0.31 mm (0.56) |  |
+| ANYmal B | 12 | 12 of 12 | 12 | 7 min | 0.25 mm (0.44) |  |
 | ANYmal C | 12 | 12 of 12 | 12 | 10 min | 0.47 mm (3.98) |  |
-| Google Barkour v0 | 12 | 12 of 12 | 12 | 6 min | 0.28 mm (0.59) |  |
-| Google Barkour vB | 12 | 12 of 12 | 12 | 6 min | 0.17 mm (0.45) |  |
+| Google Barkour v0 | 12 | 12 of 12 | 12 | 6 min | 0.27 mm (0.69) |  |
+| Google Barkour vB | 12 | 12 of 12 | 12 | 6 min | 0.16 mm (0.41) |  |
 | Boston Dynamics Spot | 12 | 12 of 12 | 12 | 5 min | 0.36 mm (0.58) |  |
-| Spot with its arm | 19 | 19 of 19 | 19 | 11 min | 0.19 mm (0.61) |  |
+| Spot with its arm | 19 | 19 of 19 | 19 | 11 min | 0.23 mm (0.77) | 0 of 3 |
 | Unitree A1 | 12 | 12 of 12 | 12 | 6 min | 0.17 mm (0.41) |  |
 | Unitree Go1 | 12 | 12 of 12 | 12 | 6 min | 0.15 mm (0.52) |  |
-| Unitree Go2 | 12 | 12 of 12 | 12 | 6 min | 0.15 mm (0.45) |  |
+| Unitree Go2 | 12 | 12 of 12 | 12 | 5 min | 0.14 mm (0.45) |  |
 | **two legs** | | | | | | |
-| Agility Cassie † | 20 | 18 of 20 | 18 | 20 min | 0.20 mm (4.16) | 0 of 3 |
-| Apptronik Apollo | 32 | 32 of 32 | 32 | 29 min | 0.15 mm (0.56) | no place to try |
-| Berkeley Humanoid | 12 | 12 of 12 | 12 | 6 min | 0.12 mm (0.19) |  |
-| Booster T1 | 23 | 23 of 23 | 23 | 12 min | 0.13 mm (0.28) |  |
-| dyna Taku | 31, moving 33 parts | 28 of 33 | 27 | 29 min | 0.14 mm (1.52) | 1 of 3 |
-| Fourier N1 | 23 | 23 of 23 | 23 | 15 min | 0.13 mm (4.03) | no place to try |
-| PAL Talos | 38, moving 44 parts | 19 of 44 | 16 | 60 min | 0.31 mm (2.51) | no place to try |
-| PNDbotics Adam Lite | 25 | 20 of 25 | 20 | 22 min | 0.21 mm (43.81) | no place to try |
-| Robotis OP3 | 20 | 20 of 20 | 20 | 11 min | 0.09 mm (1.78) |  |
-| ToddlerBot | 35, moving 44 parts | 32 of 44 | 32 | 32 min | 0.07 mm (2.59) | no place to try |
-| Unitree G1 † | 29 | 29 of 29 | 29 | 21 min | 0.10 mm (0.32) |  |
-| Unitree G1 with hands | 43 | 41 of 43 | 41 | 25 min | 0.10 mm (0.42) | 3 of 3 |
-| Unitree H1 | 19 | 19 of 19 | 19 | 10 min | 0.29 mm (0.42) | no place to try |
+| Agility Cassie | 20 | 18 of 20 | 17 | 20 min | 0.18 mm (3.69) | no place to try |
+| Apptronik Apollo | 32 | 32 of 32 | 30 | 23 min | 0.17 mm (0.66) | no place to try |
+| Berkeley Humanoid | 12 | 12 of 12 | 12 | 5 min | 0.12 mm (0.17) |  |
+| Booster T1 | 23 | 23 of 23 | 23 | 12 min | 0.17 mm (0.28) |  |
+| dyna Taku | 31, moving 33 parts | 28 of 33 | 28 | 27 min | 0.10 mm (12.43) | 1 of 3 |
+| Fourier N1 | 23 | 23 of 23 | 23 | 14 min | 0.21 mm (0.44) | no place to try |
+| PAL Talos | 38, moving 44 parts | 26 of 44 | 22 | 49 min | 0.24 mm (0.88) | no place to try |
+| PNDbotics Adam Lite | 25 | 23 of 25 | 23 | 25 min | 0.29 mm (0.57) | no place to try |
+| Robotis OP3 | 20 | 20 of 20 | 20 | 11 min | 0.07 mm (5.10) |  |
+| ToddlerBot | 35, moving 44 parts | 34 of 44 | 33 | 38 min | 0.04 mm (8.62) | no place to try |
+| Unitree G1 | 29 | 29 of 29 | 29 | 18 min | 0.14 mm (0.80) |  |
+| Unitree G1 with hands | 43 | 41 of 43 | 41 | 24 min | 0.10 mm (0.39) | 3 of 3 |
+| Unitree H1 | 19 | 19 of 19 | 19 | 10 min | 0.24 mm (0.41) | no place to try |
 | **on wheels** | | | | | | |
-| Hello Robot Stretch 3 | 15, moving 20 parts | 8 of 20 | 7 | 33 min | 2.24 mm (7.51) |  |
-| PAL TIAGo | 22 | 16 of 22 | 15 | 19 min | 0.06 mm (55.12) | 3 of 3 |
-| PAL TIAGo, two arms † | 25 | 18 of 25 | 17 | 30 min | 0.32 mm (9.63) | 2 of 3 |
-| Rainbow Robotics RBY1 † | 26, moving 28 parts | 24 of 28 | 24 | 21 min | 0.15 mm (0.49) | 2 of 3 |
-| Stanford TidyBot | 17, moving 18 parts | 11 of 18 | 10 | 23 min | 0.24 mm (0.32) | 3 of 3 |
+| Hello Robot Stretch 3 | 15, moving 20 parts | 9 of 20 | 7 | 32 min | 0.19 mm (4.71) |  |
+| PAL TIAGo | 22 | 16 of 22 | 16 | 24 min | 0.03 mm (39.55) | 3 of 3 |
+| PAL TIAGo, two arms | 25 | 20 of 25 | 20 | 18 min | 0.14 mm (4.93) | 2 of 3 |
+| Rainbow Robotics RBY1 | 26, moving 28 parts | 24 of 28 | 24 | 19 min | 0.15 mm (0.56) | 2 of 3 |
+| Stanford TidyBot | 17, moving 18 parts | 10 of 18 | 9 | 20 min | 0.11 mm (0.45) | 3 of 3 |
 | **not a robot** | | | | | | |
-| Fruit fly | 102 | 91 of 102 | 73 | 112 min | 0.03 mm (9.51) | no place to try |
+| Fruit fly | 102 | 74 of 102 | 59 | 150 min | 0.04 mm (6.36) | no place to try |
 
 "Reach" is a few points per limb, shown and gone to, median and worst after one look. "Carried" is
-the bench in the next section, at commit 6278d5b. The Seeed reBot arm's is from 9c311ea: looking
-for a place its hand can come down on takes hours, and was not done twice. The rows marked † were
-learned again at 5dda4b4, after a fix to the check in other poses. The rest were learned at
-9c311ea and not again.
+the bench in the next section. Every row, cans included, is from one run of all 63 at `1ba2c7c`.
 
 Where it falls short, and it says so itself in every case but the wrong joints:
 
 - **A round wrist.** UR5e, UR10e, KUKA iiwa, Flexiv Rizon and Robotis OMY end in a bare flange that
   turns about its own length. The motor turns, nothing is seen to move, and it is listed as not seen.
   A camera the robot carries [does see it](#a-camera-the-robot-carries).
-  Wheels and casters are the same: 18 of the parts missing on the five robots that drive.
+  Wheels and casters are the same: 14 of the parts missing on the five robots that drive, and four
+  more in the wheeled base under dyna Taku.
 - **One motor, a chain of parts.** The linkage grippers on TidyBot and Talos, two fingers on RBY1,
-  the telescoping arm on Stretch, Cassie's two plantar rods. These parts are missing.
-- **Talos.** 19 of its 44 parts. 17 joints were measured, did not do in other poses what the
-  measurement said, and were left out. That is the check working, and a robot it cannot drive.
-- **Small hands.** Three joints of one finger of the LEAP Hand are wrong, and four on the Shadow
-  DEX-EE. The Aero Hand's 11 motors move 16 parts, and 13 were found.
-- **The UMI gripper** is a gripper held in the air on six joints that all sit in one place. 5 of
+  the telescoping arm on Stretch, a plantar rod and a foot crank on Cassie, the drive gears on nine
+  of ToddlerBot's joints. These parts are missing.
+- **Talos.** 26 of its 44 parts were found and 22 are right. 13 motors were measured, did not do in
+  other poses what the measurement said, and were left out. That is the check working, and a robot
+  it cannot drive.
+- **Joints that are wrong.** 31, on ten robots, and these it does not know about: 15 on the fruit
+  fly, 4 on Talos, 2 each on Apollo, the Shadow DEX-EE, Stretch and the UMI gripper, and 1 each on
+  Cassie, the Robotiq gripper, TidyBot and ToddlerBot. Apollo's are two joints of its left wrist.
+  ToddlerBot's is one of the two motors that turn its waist together, and the other was not found.
+- **Small hands.** Two joints of one finger of the Shadow DEX-EE were not found, beside its two
+  wrong ones. One thumb joint of the Shadow Hand and the first thumb joint of each hand on the G1
+  were not seen.
+- **The UMI gripper** is a gripper held in the air on six joints that all sit in one place. 4 of
   its 8 joints were found and 2 are right.
-- **The fruit fly** is not a robot and is in the collection. 91 of its 102 joints were found and 73
-  are right. The 18 wrong ones are in the abdomen, the antennae, the last segments of the legs and
-  one wing.
+- **The fruit fly** is not a robot and is in the collection. 74 of its 102 joints were found and 59
+  are right. The 15 wrong ones are in the abdomen, the head and two legs. The 28 not found are the
+  wings, the antennae, the mouthparts and, for most of the rest, the last segments of the legs.
 
-The worst reach in a row follows from this. Where a joint in a limb is wrong or missing, the limb
-ends up millimetres or centimetres out: 55 mm on TIAGo, 44 on Adam Lite.
+The worst reach in a row is one point on one limb. It is millimetres where a joint in the limb is
+wrong or missing, 12 mm on dyna Taku and 9 on ToddlerBot. It is also millimetres on three robots
+whose found joints are all right: 8 mm on the Aero Hand, 5 on the Robotis OP3 and 40 on TIAGo.
+Those three have not been looked into.
 
 ### Imago
 
@@ -342,10 +351,9 @@ up. Done means let go of and standing on the other shelf, within 20 mm of the ma
 
 Three scenes for every robot that has a hand on an arm, in the last column of the table above.
 22 robots had somewhere to try. Of 66 scenes 58 were done, and 17 robots did all three. Where the
-can was put down it stands 2.5 mm from the mark in the median, 12.8 mm at the 95th percentile and
-14.7 at worst. "No place to try" is the bench's: it found no spot that hand can come down on from
-above. Cassie has no hands. The model found two things on it that close like one, and the three
-tries with them are counted.
+can was put down it stands 2.6 mm from the mark in the median, 12.7 mm at the 95th percentile and
+19.4 at worst. "No place to try" is the bench's: it found no spot that hand can come down on from
+above. Spot's arm did none of its three.
 
 A hand here is whatever the model shows can close on something: two fingers that meet, three, or
 one jaw against a palm. The G1's is three fingers with two joints each, and its motors come in the
@@ -742,7 +750,7 @@ No real robot has been learned by it. One has had the joints of its arm moved th
 
 What it gets wrong in simulation:
 
-- **A joint that is wrong and passes.** 10 of 805 in the random bodies, and 37 of the 920 parts
+- **A joint that is wrong and passes.** 10 of 805 in the random bodies, and 31 of the 916 parts
   found on the 63 robots. The check in other poses catches some. A limb with such a joint in it
   reaches centimetres out and nothing says so until it looks.
 - **Parts it cannot see move.** A round flange turning about its own length, a wheel, a caster.
@@ -750,9 +758,9 @@ What it gets wrong in simulation:
 - **One motor, a chain of parts.** Two fingers on one motor are found, and so is a finger whose
   second knuckle is geared to its first. A linkage gripper, a telescoping arm and a tendon hand
   are found in part or not at all.
-- **Talos.** 19 of its 44 parts. The check left 17 joints out. Why has not been looked into.
+- **Talos.** 26 of its 44 parts. The check left 13 motors out. Why has not been looked into.
 - **Travel.** It is measured from the start pose, so it stops early where the robot would hit
-  itself there. It is right for 677 of the 920 parts, and for 17 of the G1's 29.
+  itself there. It is right for 670 of the 916 parts, and for 17 of the G1's 29.
 - **A place right against a thing.** A pose within a grain of something, about 5 mm on an arm,
   counts as touching it. A point that can only be held that way is not gone to. Twice on the G1.
 - **Things are seen once,** before the move. What moves afterwards is not noticed.
